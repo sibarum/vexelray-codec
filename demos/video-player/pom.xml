@@ -68,7 +68,7 @@
             <artifactId>tactroller-clipboard</artifactId>
             <version>${tactroller.version}</version>
         </dependency>
-        <!-- VideoView, and through it the image module's Textures and ImageStarter. -->
+        <!-- VideoView, and through it the image module's Player. -->
         <dependency>
             <groupId>dev.vexelray.codec</groupId>
             <artifactId>vexelray-codec-video</artifactId>

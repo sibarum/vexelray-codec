@@ -17,7 +17,6 @@ import dev.vexelray.gui.core.style.Theme;
 import dev.vexelray.gui.draw.Sketch;
 import dev.vexelray.gui.krono.KronoGui;
 import dev.vexelray.gui.krono.Scheduled;
-import dev.vexelray.vulkan.present.SampledImage;
 import sibarum.kronometer.Dur;
 import sibarum.kronometer.Time;
 import sibarum.kronometer.anim.Ease;
@@ -45,25 +44,28 @@ import java.util.concurrent.atomic.AtomicInteger;
  * own and fills the stage.
  *
  * <p><b>Two layers, so one picture can give way to the next.</b> Each layer is a frame floating on the stage, centred
- * by its offset. A {@linkplain #show(Picture, int) step} puts the new picture on the layer in front, and once its
- * texture has arrived it is thrown in across the whole stage from the side the step came from while the old one is
- * flung out the other way, each leaning as it flies; then the old layer lets go of its texture. Until the texture arrives the old picture stays up,
- * so a step never blanks. A step that lands mid-transition takes over from where things are: the half-faded-in picture
- * becomes the one going out, from its own opacity and offset, and the one before it is dropped.
+ * by its offset. A {@linkplain #show(Picture, int) step} puts the new picture on the layer in front, thrown in across
+ * the whole stage from the side the step came from while the old one is flung out the other way, each leaning as it
+ * flies; then the old layer lets go of its picture. The new picture's feed is made before anything moves and is drawn
+ * by the first frame that shows it, so a step never blanks, and one that cannot be made changes nothing. A step that
+ * lands mid-transition takes over from where things are: the half-faded-in picture becomes the one going out, from its
+ * own opacity and offset, and the one before it is dropped.
  *
  * <p><b>Two boxes per layer, so the backdrop is under the picture.</b> A node draws its own drawing over its own image,
  * so the checkerboard is the drawing of a layer's frame and the picture is the image of a plate that fills it.
  *
  * <p><b>Zoomed, moved and turned by its caller.</b> The picture in front can be given a {@link Pose}: a size relative
  * to the one it fits at, an offset from the centre, a turn, and a mirror. It is drawn with the visual transforms
- * ({@code Node.translate}, {@code scale}, {@code rotate}) on the fitted frame, and a mirror by reading the texture the
+ * ({@code Node.translate}, {@code scale}, {@code rotate}) on the fitted frame, and a mirror by reading the picture the
  * other way ({@code ImageRegion} reversed), never by laying the frame out again: a
  * float is held inside its parent, and a pose that changes every frame should lay nothing out. The view only draws
  * the pose; the gestures that change it, and the limits on where the picture may go, are the caller's, which
  * {@link #fitted} gives the measures for. The stage clips, so a picture larger than it is cut at its edges.
  *
- * <p><b>Letting go.</b> {@link #clear} stops every animation and stops naming every texture, which is all
- * {@code GuiApp.release} asks before it may close one. Everything here is made once per view and shown or hidden.
+ * <p><b>Letting go.</b> {@link #clear} stops every animation and lets go of every picture: each layer's
+ * {@link Textures.Plate} gives its holds back once its node can no longer draw them, and the cache closes a feed only
+ * once it is held by no one, so no feed is closed while a node shows it or fades it out. Everything here is made once
+ * per view and shown or hidden.
  */
 public final class ImageView {
 
@@ -266,13 +268,18 @@ public final class ImageView {
 
     /**
      * Show {@code p}, arriving from the side {@code direction} says: 1 for the next picture (in from the right), -1 for
-     * the previous, 0 for none (it replaces what is up the moment it is ready). The texture arrives later, on the GUI
-     * thread, and is dropped if something else has been shown by then. False if there is no window to upload into (a
-     * headless capture), in which case nothing is shown; and for null, which shows nothing, as {@link #clear} does.
+     * the previous, 0 for none (it replaces what is up at once). From any thread; the picture is drawn by the first
+     * frame after. False, with nothing changed, if its feed could not be made (which is logged); and for null, which
+     * shows nothing, as {@link #clear} does.
      */
     public synchronized boolean show(Picture p, int direction) {
         if (p == null) {
             clear();
+            return false;
+        }
+        // Made before anything moves, so a picture the device will not make leaves what is up where it is.
+        Textures.Held held = textures.hold(p);
+        if (held == null) {
             return false;
         }
         // Whatever was moving stops where it is: the picture fading out is finished with, and the one in front
@@ -285,28 +292,20 @@ public final class ImageView {
         // Keep the incoming layer above the outgoing one: the newest picture is drawn last.
         stage.append(front.frame);
         Layer incoming = front;
-        int g = incoming.load(p);
+        incoming.load(p, held);
         fit();
         int dir = Integer.signum(direction);
-        boolean shown = textures.show(p, texture -> {
-            synchronized (this) {
-                if (!incoming.current(g)) {
-                    return;
-                }
-                incoming.texture(g, p, texture);
-                if (outgoing.picture == null || dir == 0) {
-                    incoming.place(1f, 0f);
-                    outgoing.clear();
-                    return;
-                }
-                slide(incoming, outgoing, dir);
-            }
-        });
+        if (outgoing.picture == null || dir == 0) {
+            incoming.place(1f, 0f);
+            outgoing.clear();
+        } else {
+            slide(incoming, outgoing, dir);
+        }
         onPlayback.run();
-        return shown;
+        return true;
     }
 
-    /** Show nothing: stop every animation and let go of every texture, so the cache may give them back. */
+    /** Show nothing: stop every animation and let go of every picture, so the cache may give them back. */
     public synchronized void clear() {
         transition.incrementAndGet();
         front.clear();
@@ -316,7 +315,7 @@ public final class ImageView {
 
     /**
      * How the picture in front plays, if it is the first frame of a file that does ({@link Picture#plays}): play, pause,
-     * seek, step and loop. Null for a still, and before the picture's texture has come. A picture that plays starts
+     * seek, step and loop. Null for a still. A picture that plays starts
      * playing as soon as it is shown, round and round.
      */
     public synchronized Player playback() {
@@ -441,31 +440,18 @@ public final class ImageView {
      * {@code part} instead: the same pixels made sharper, at the size they are shown ({@code Original.detail}). It lies
      * over the picture in the picture's own frame, so it moves, scales, turns and mirrors with it, and goes with it;
      * its fractions are of the picture as it is, not mirrored. It replaces
-     * the part shown before, and is dropped if {@code of} is no longer the picture in front when its texture arrives.
+     * the part shown before, and is dropped if {@code of} is no longer the picture in front.
      * It is shown only while the picture is at {@code zoom}, the {@link Pose#zoom} it was made for: zoomed any other
      * way it is no sharper than the picture under it, so the picture is shown plain until the next part comes. False
-     * if it will not be shown.
+     * if it will not be shown, or its feed could not be made.
      */
-    public boolean detail(Picture of, Picture part, float zoom, float u0, float v0, float u1, float v1) {
-        Layer layer;
-        int g;
-        synchronized (this) {
-            layer = front;
-            // A drawing is drawn, sharp at every zoom already: a part of its poster would only cover it.
-            if (of == null || part == null || layer.picture != of || layer.native_()) {
-                return false;
-            }
-            g = layer.generation.get();
+    public synchronized boolean detail(Picture of, Picture part, float zoom, float u0, float v0, float u1, float v1) {
+        Layer layer = front;
+        // A drawing is drawn, sharp at every zoom already: a part of its poster would only cover it.
+        if (of == null || part == null || layer.picture != of || layer.native_()) {
+            return false;
         }
-        return textures.upload(part, texture -> {
-            synchronized (this) {
-                if (layer.current(g) && layer.picture == of) {
-                    layer.sharpen(texture, zoom, u0, v0, u1, v1);
-                } else {
-                    textures.release(texture);
-                }
-            }
-        });
+        return layer.sharpen(part, zoom, u0, v0, u1, v1);
     }
 
     /** The pose of the picture in front. */
@@ -581,11 +567,13 @@ public final class ImageView {
 
         final Node frame;
         final Node plate;
-        /** Bumped by every load and clear, so a late texture or a stale animation step is dropped. */
+        /** What the plate shows from the cache, held while the plate may draw it. */
+        final Textures.Plate pictures;
+        /** Bumped by every load and clear, so a stale animation step is dropped. */
         private final AtomicInteger generation = new AtomicInteger();
         volatile Picture picture;
         private Scheduled animation;
-        /** How the picture plays, if it is the poster of a file that does; null otherwise and until its texture comes. */
+        /** How the picture plays, if it is the poster of a file that does; null otherwise. */
         Player player;
         /**
          * The feed the player makes the frames in, which {@link #moving} shows over the poster; null when nothing plays.
@@ -594,7 +582,7 @@ public final class ImageView {
         volatile Feed playing;
         /** The frames of a picture that plays, over the plate, which shows its poster until the first frame is due. */
         final Node moving;
-        /** The size of the texture on the plate, which the filter is told: the sheet, or the stream's frames. */
+        /** The size of the picture on the plate, which the filter is told: its sheet. */
         int textureW;
         int textureH;
         long checkered = -1;
@@ -604,9 +592,9 @@ public final class ImageView {
         volatile float tilt;
         /** Where the picture is beyond fitting; {@link Pose#REST} from every load. */
         Pose pose = Pose.REST;
-        /** A part of the picture drawn sharper over the plate ({@link #detail}), and its texture, which this layer owns. */
+        /** A part of the picture drawn sharper over the plate ({@link #detail}), and its feed, which this layer owns. */
         final Node detail;
-        SampledImage sharp;
+        final Textures.Plate sharp;
         /** The zoom the part was made for: at any other it is no sharper than the plate, and is hidden. */
         float sharpZoom = 1f;
         /** Where the part lies, in fractions of the picture as it is, not mirrored. */
@@ -614,8 +602,7 @@ public final class ImageView {
         private float sharpV0;
         private float sharpU1;
         private float sharpV1;
-        /** What the plate shows, as the picture is: the texture and the part of it (a sheet's cell, or the whole). */
-        private SampledImage onPlate;
+        /** The part of the picture the plate shows, as the picture is: a sheet's cell, or the whole. */
         private ImageRegion plateRegion = ImageRegion.WHOLE;
         /** The mirror the plate and the part were last drawn with. */
         private boolean drawnX;
@@ -632,28 +619,35 @@ public final class ImageView {
                     .floatAt(Length.ZERO, Length.ZERO).hitInert(true).visible(false);
             this.frame = gui.column().size(Length.ZERO, Length.ZERO).corner(corner).scroll(false, false)
                     .floatAt(Length.ZERO, Length.ZERO).hitInert(true).visible(false).children(plate, moving, detail);
+            this.pictures = textures.plate(plate);
+            this.sharp = textures.plate(detail);
         }
 
-        /** Make this the layer for {@code p}, showing nothing until its texture comes. The generation to expect. */
-        int load(Picture p) {
+        /**
+         * Make this the layer for {@code p}, whose feed {@code held} holds: show it, and step it if it is animated. The
+         * poster of a file that plays is shown until the file's first frame comes, and then the frames as they fall due.
+         */
+        void load(Picture p, Textures.Held held) {
             clear();
             picture = p;
             pose = Pose.REST;
             place(0f, 0f);
+            textureW = p.sheetWidth();
+            textureH = p.sheetHeight();
+            plate.imageFilter(filter, textureW, textureH);
+            ImageRegion first = p.animated() ? ImageRegion.cell(0, p.columns(), p.rows()) : ImageRegion.WHOLE;
+            plateRegion = first;
+            drawnX = false;
+            drawnY = false;
+            if (native_()) {
+                // The drawing itself, its poster held for a mirrored pose, never on the node under it.
+                plate.sdg(p.drawing());
+                pictures.keep(held, first);
+            } else {
+                pictures.show(held, first);
+            }
             frame.visible(true);
-            return generation.get();
-        }
-
-        boolean current(int g) {
-            return generation.get() == g && picture != null;
-        }
-
-        /**
-         * The texture for what was loaded at {@code g} has arrived: show it, and step it if it is animated. The poster
-         * of a file that plays is shown until the file's first frame comes, and then the frames as they fall due.
-         */
-        void texture(int g, Picture p, SampledImage texture) {
-            showing(texture, p.sheetWidth(), p.sheetHeight());
+            int g = generation.get();
             if (p.plays()) {
                 // The frames go into a feed of their own, shown over the poster by the view's asked half once the first
                 // is due (ImageView.draw): the player makes them on its own thread, and nothing here paces them.
@@ -668,7 +662,7 @@ public final class ImageView {
             if (!p.animated()) {
                 return;
             }
-            plate(texture, ImageRegion.cell(0, p.columns(), p.rows()));
+            // Every frame is in the one feed: a step is another cell of it, which lands nothing and uploads nothing.
             animation = krono.spork("image-animation", () -> {
                 int i = 0;
                 while (generation.get() == g) {
@@ -679,35 +673,27 @@ public final class ImageView {
                         if (generation.get() != g) {
                             return;
                         }
-                        plate(texture, ImageRegion.cell(i, p.columns(), p.rows()));
+                        plate(ImageRegion.cell(i, p.columns(), p.rows()));
                     }
                 }
             });
         }
 
-        /** Put {@code texture}, {@code w x h}, on the plate, scaled with the view's filter. */
-        void showing(SampledImage texture, int w, int h) {
-            textureW = w;
-            textureH = h;
-            plate.imageFilter(filter, w, h);
-            plate(texture, ImageRegion.WHOLE);
-        }
-
         /**
-         * Put {@code region} of {@code texture} on the plate, mirrored as the pose has it; or, for an SDG drawing, the
+         * Put {@code region} of the picture on the plate, mirrored as the pose has it; or, for an SDG drawing, the
          * drawing itself, drawn natively and sharp at any zoom, its poster kept for a mirrored pose, which a drawing's
          * layers cannot be read for.
          */
-        void plate(SampledImage texture, ImageRegion region) {
-            onPlate = texture;
+        void plate(ImageRegion region) {
             plateRegion = region;
             drawnX = pose.mirrorX();
             drawnY = pose.mirrorY();
             if (native_()) {
-                plate.image((SampledImage) null).sdg(picture.drawing());
+                plate.image((Feed) null).sdg(picture.drawing());
                 return;
             }
-            plate.sdg(null).image(texture, mirrored(region));
+            plate.sdg(null);
+            pictures.region(mirrored(region));
         }
 
         /** Whether the plate shows the picture's drawing itself: it is one, and the pose mirrors it neither way. */
@@ -753,7 +739,10 @@ public final class ImageView {
             draw();
         }
 
-        /** Show nothing: stop the animation and stop naming the texture. */
+        /**
+         * Show nothing: stop the animation and let go of the picture. The frame is hidden first, so the plate and the
+         * part are never drawn fading out; the plates hold what they showed until their next picture all the same.
+         */
         void clear() {
             generation.incrementAndGet();
             if (animation != null) {
@@ -764,6 +753,7 @@ public final class ImageView {
                 player.close();
                 player = null;
             }
+            frame.visible(false);
             Feed f = playing;
             if (f != null) {
                 // No node names it from here, and its owner closes it: each renderer lets its texture go once no
@@ -776,36 +766,40 @@ public final class ImageView {
             textureH = 0;
             if (picture != null) {
                 picture = null;
-                onPlate = null;
                 plateRegion = ImageRegion.WHOLE;
-                plate.image((SampledImage) null).sdg(null);
+                plate.sdg(null);
+                pictures.clear();
             }
-            sharpen(null, 1f, 0f, 0f, 0f, 0f);
-            frame.visible(false);
+            unsharpen();
             place(1f, 0f);
         }
 
         /**
-         * Lay {@code texture} over the part of the picture from {@code (u0, v0)} to {@code (u1, v1)}, or take the one
-         * there away for null, and give back the one it replaces.
+         * Lay {@code part} over the part of the picture from {@code (u0, v0)} to {@code (u1, v1)}, in place of the one
+         * there, which goes once the node can no longer draw it. False, with nothing changed, if its feed could not be
+         * made.
          */
-        void sharpen(SampledImage texture, float zoom, float u0, float v0, float u1, float v1) {
-            SampledImage old = sharp;
-            sharp = texture;
+        boolean sharpen(Picture part, float zoom, float u0, float v0, float u1, float v1) {
+            Textures.Held held = textures.own(part);
+            if (held == null) {
+                return false;
+            }
             sharpZoom = zoom;
             sharpU0 = u0;
             sharpV0 = v0;
             sharpU1 = u1;
             sharpV1 = v1;
-            if (texture == null) {
-                detail.visible(false).image((SampledImage) null);
-            } else {
-                placeDetail();
-                detail.visible(sharp());
-            }
-            if (old != null && old != texture) {
-                textures.release(old);
-            }
+            // Where it lies before what it shows, so the new part is never drawn where the old one lay.
+            placeDetail();
+            sharp.show(held, mirrored(ImageRegion.WHOLE));
+            detail.visible(sharp());
+            return true;
+        }
+
+        /** Take the part away. */
+        void unsharpen() {
+            detail.visible(false);
+            sharp.clear();
         }
 
         /** Lay the part where it lies on the picture as the pose mirrors it, and read it the same way. */
@@ -814,13 +808,13 @@ public final class ImageView {
             float u0 = at.mirrorX() ? 1f - sharpU1 : sharpU0;
             float v0 = at.mirrorY() ? 1f - sharpV1 : sharpV0;
             detail.floatAt(Length.percent(100f * u0), Length.percent(100f * v0))
-                    .size(Length.percent(100f * (sharpU1 - sharpU0)), Length.percent(100f * (sharpV1 - sharpV0)))
-                    .image(sharp, mirrored(ImageRegion.WHOLE));
+                    .size(Length.percent(100f * (sharpU1 - sharpU0)), Length.percent(100f * (sharpV1 - sharpV0)));
+            sharp.region(mirrored(ImageRegion.WHOLE));
         }
 
         /** Whether the part is shown: there is one, and the picture is at the zoom it was made for. */
         boolean sharp() {
-            return sharp != null && Math.abs(pose.zoom() - sharpZoom) <= 1e-3f * sharpZoom;
+            return sharp.feed() != null && Math.abs(pose.zoom() - sharpZoom) <= 1e-3f * sharpZoom;
         }
 
         void paint() {
@@ -876,10 +870,10 @@ public final class ImageView {
             if (at.mirrorX() != drawnX || at.mirrorY() != drawnY) {
                 drawnX = at.mirrorX();
                 drawnY = at.mirrorY();
-                if (onPlate != null) {
-                    plate(onPlate, plateRegion);   // a drawing goes to its poster mirrored, and back unmirrored
+                if (picture != null) {
+                    plate(plateRegion);   // a drawing goes to its poster mirrored, and back unmirrored
                 }
-                if (sharp != null) {
+                if (sharp.feed() != null) {
                     placeDetail();
                 }
             }

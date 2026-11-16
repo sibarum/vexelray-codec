@@ -40,33 +40,35 @@ final class ImageStarterTest {
             """;
 
     @Test
-    void namingTheStarterBindsTexturesToTheWindowAndUnbindsThemAtShutdown(@TempDir Path out) throws IOException {
+    void namingTheStarterGivesTheTreeItsTexturesAndTakesNoGuiApp(@TempDir Path out) throws IOException {
         Compiled compiled = compile(out, Map.of("app.DemoApp", APP));
         assertEquals(List.of(), compiled.errors());
 
         String wiring = compiled.wiring();
-        assertTrue(wiring.contains("imageStarter.textures()"), wiring);
-        assertTrue(wiring.contains("imageStarter.texturesBinding(shell.app(), textures)"), wiring);
-        assertTrue(wiring.contains(".register(texturesBinding)"), wiring);
+        assertTrue(wiring.contains("imageStarter.textures(shell.gui())"), wiring);
+        // Pictures are made on the tree's device through its feeds: nothing binds them to the window, and nothing
+        // here holds the GuiApp, whose post(Runnable) is the door T7.1 closes.
+        assertFalse(wiring.contains("shell.app()"), wiring);
+        assertFalse(wiring.contains("texturesBinding"), wiring);
     }
 
     @Test
-    void anApplicationsOwnTexturesBackTheStartersOffAndAreTheOnesBound(@TempDir Path out) throws IOException {
+    void anApplicationsOwnTexturesBackTheStartersOff(@TempDir Path out) throws IOException {
         Compiled compiled = compile(out, Map.of("app.DemoApp", APP, "app.Recipes", """
                 package app;
                 import dev.vexelray.framework.api.*;
                 import dev.vexelray.codec.image.gui.Textures;
+                import dev.vexelray.gui.core.Gui;
                 @Configuration
                 final class Recipes {
-                    @Provides Textures textures() { return new Textures(64L << 20); }
+                    @Provides Textures textures(Gui gui) { return new Textures(gui, 64L << 20); }
                 }
                 """));
         assertEquals(List.of(), compiled.errors(), "a @Default is backed off, not in conflict");
 
         String wiring = compiled.wiring();
-        assertTrue(wiring.contains("recipes.textures()"), wiring);
-        assertFalse(wiring.contains("imageStarter.textures()"), wiring);
-        assertTrue(wiring.contains("imageStarter.texturesBinding(shell.app(), textures)"), wiring);
+        assertTrue(wiring.contains("recipes.textures(shell.gui())"), wiring);
+        assertFalse(wiring.contains("imageStarter.textures("), wiring);
     }
 
     @Test
@@ -83,7 +85,7 @@ final class ImageStarterTest {
                 final class Recipes {
                     // Interim: 0.2 gives an application no KronoGui (gui step 18), and the codec's views still pace
                     // their pictures with one until vexelray-gui's frame contract replaces the loops. Provided here
-                    // only so the view can be built; what this test checks is the order, not the clock.
+                    // only so the view can be built; what this test checks is the phase, not the clock.
                     @Provides KronoGui krono(Gui gui) { return KronoGui.attach(gui); }
                     @Provides ImageView view(Gui gui, KronoGui krono, Textures textures) {
                         return new ImageView(gui, krono, textures, Length.ZERO, Length.ZERO);
@@ -92,10 +94,14 @@ final class ImageStarterTest {
                 """));
         assertEquals(List.of(), compiled.errors());
 
+        // Built in the tree's phase, with the textures, and nothing after it: a headless capture builds it too.
         String wiring = compiled.wiring();
+        int tree = wiring.indexOf("public void tree(");
+        int after = wiring.indexOf("public void ", tree + 1);
         int view = wiring.indexOf("recipes.view(");
-        int binding = wiring.indexOf("imageStarter.texturesBinding(");
-        assertTrue(view >= 0 && binding > view, "the tree first, the window's binding after:\n" + wiring);
+        int textures = wiring.indexOf("imageStarter.textures(");
+        assertTrue(tree >= 0 && view > tree && (after < 0 || view < after), "in the tree's phase:\n" + wiring);
+        assertTrue(textures > tree && textures < view, "the textures first:\n" + wiring);
     }
 
     // --- harness --------------------------------------------------------------------------------------------

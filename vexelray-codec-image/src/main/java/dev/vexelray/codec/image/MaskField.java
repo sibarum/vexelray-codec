@@ -7,7 +7,7 @@ import sibarum.imagelib.Imagelib;
  * A mask made into a {@link DistanceField}, as a picture to upload: the part of making a field that needs a
  * rasteriser. The field's own logic is in {@code vexelray-canvas}, beside the shader that draws it; this rasterises an
  * SVG whose one fill is the shape (the icon set's {@code -mask.svg} files) at the size the field asks for, through
- * imagelib, and wraps the result as a {@link Picture} so {@code Textures.showData} can upload it.
+ * imagelib, and wraps the result as a {@link Picture} so {@code Textures.holdData} can make it a feed.
  *
  * @param picture the field, as a picture to upload
  * @param field   the field itself: its size, margin and texels

@@ -72,3 +72,14 @@ keep the previous decoded frame referenced, so it can still be converted once it
 Linux natives predate it, so there a track's length is -1 and a player shows no seek track for a sound file; the
 lookup is optional, so nothing else changes. It comes with the next Linux decoding build
 (`ffmpeg-wrapper-linux/native/build-in-container.sh`, not yet run).
+
+## A still's feed keeps its staging for life
+
+Since 2026-11-16 `Textures` makes each picture a one-slot device feed (`Feeds.of(w, h, 1, picture)`), written once. vexelray's
+`FeedSlots` maps one staging buffer for every slot of a ring for as long as the ring lives, which is right for a feed written
+again and again, and for a still is level 0 kept a second time, in host-visible memory, after the frame that showed it has
+landed it. A 1024 px still costs about 9.3 MB as a feed where `GuiApp.picture` cost 5.3, so `Textures.BUDGET` (192 MB, now
+counted with the staging, `Textures.cost`) holds a little over half the pictures it did. Wants, in vexelray and gui-core's
+`Feed`: a feed written once (`Feeds.still(w, h, picture, level0)`, say) whose staging is freed once its slot has landed on
+every device that draws it, or staging that is a transient upload buffer rather than the ring's. Then the budget's doc and
+`Textures.cost` drop the staging again.

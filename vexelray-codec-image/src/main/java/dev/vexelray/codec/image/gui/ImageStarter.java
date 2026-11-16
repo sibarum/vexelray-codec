@@ -2,40 +2,32 @@ package dev.vexelray.codec.image.gui;
 
 import dev.vexelray.framework.api.Configuration;
 import dev.vexelray.framework.api.Default;
-import dev.vexelray.framework.api.MainThread;
 import dev.vexelray.framework.api.Provides;
-import dev.vexelray.gui.core.app.GuiApp;
+import dev.vexelray.gui.core.Gui;
 
 /**
- * Pictures, as a starter: name it and an application has {@link Textures}, bound to its window when the window exists
- * and unbound at shutdown.
+ * Pictures, as a starter: name it and an application has {@link Textures} for its tree.
  *
  * {@snippet :
  * @VexelApp(name = "pix", title = "Pix", starters = ImageStarter.class)
  * final class PixApp { }
  * }
  *
- * <p>The part every application showing a picture otherwise writes for itself: a {@code Textures} with the tree, and a
- * main-thread binding that hands it the {@code GuiApp} and takes it back on close. A part that shows pictures takes
- * {@code Textures} and is built before the window, as a tree is.
+ * <p>Built with the tree, and nothing else: the textures make each picture on the device the tree is drawn on, which
+ * the application installs on the tree when a window first shows it, so nothing binds them to the window and nothing
+ * unbinds them at shutdown, and a part that shows pictures is built before the window, as a tree is. A picture asked
+ * for before any window has shown the tree is made in the heap, and drawn wherever the tree is.
  *
  * <p><b>A {@code @Default}, because the application may want its own:</b> a {@code @Provides Textures} of the
- * application's (with another budget, say) backs this one off, and the binding binds that one instead.
+ * application's (with another budget, say) backs this one off.
  */
 @Configuration
 public final class ImageStarter {
 
-    /** The texture cache, built with the tree and bound by {@link #texturesBinding}. */
+    /** The pictures, built with the tree. */
     @Default
     @Provides
-    public Textures textures() {
-        return new Textures();
-    }
-
-    /** Gives the textures the device, and takes it back at shutdown. */
-    @Provides
-    @MainThread
-    public Textures.Binding texturesBinding(GuiApp app, Textures textures) {
-        return textures.bound(app);
+    public Textures textures(Gui gui) {
+        return new Textures(gui);
     }
 }

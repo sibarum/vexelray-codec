@@ -61,7 +61,10 @@ dev.vexelray.codec.image        pixels, and no GUI type. Blocking: run on Gui.of
   Lru                           a cache bounded by weight, least recently used out first.
 
 dev.vexelray.codec.image.gui    on vexelray-gui.
-  Textures                      pictures on the GPU: uploaded once, recent ones kept, the rest to GuiApp.release.
+  Textures                      pictures as vexelray-gui Feeds on the tree's device: made once, from any thread,
+                                their mips made by the GPU; recent ones kept within a budget, the rest closed once
+                                no one holds them. Its Plate shows one on a node and holds it, and the one before,
+                                while the node may draw it, fading out included.
   ImageView                     one picture on a node: fitted (never larger than its own pixels, unless it is a
                                 vector or a video, which fill the stage: Picture.enlarges), animated, sliding in from
                                 the side it came from, over a backdrop (dark, light, checker, magenta, green) for its
@@ -73,7 +76,7 @@ dev.vexelray.codec.image.gui    on vexelray-gui.
                                 step, loop, volume, mute and compression from any thread, and what its sound was just
                                 heard as. No krono and no lock the GUI thread waits on: what replaced 0.1's Playback
                                 (step 5 of vexelray-gui's frame-contract.md). positionOf is a seek bar's place.
-  ImageStarter                  for a framework application: Textures, bound to the window and unbound at shutdown.
+  ImageStarter                  for a framework application: Textures, built with the tree.
 ```
 
 In an application:
@@ -98,7 +101,22 @@ final class Recipes {
 }
 ```
 
-An application that wants another budget writes its own `@Provides Textures`, and the starter's backs off.
+An application that wants another budget writes its own `@Provides Textures` (`new Textures(gui, budget)`), and
+the starter's backs off.
+
+**Pictures are feeds.** `Textures` makes each picture a one-slot `Feed` on the device of the tree it is for
+(vexelray-gui's `Seams.feeds`, installed when a window first shows the tree), writes the picture's level 0 into it on
+the caller's thread, and the first frame that shows it lands it and makes its mip chain on the GPU. Nothing is posted
+to the GUI thread and nothing takes the `GuiApp`, so a picture is on its node the moment it is asked for, and whatever
+the caller changes next lands in the same frame. A tree no window has shown (a headless capture, a test) gets its
+pictures in the heap instead, and any device that draws them uploads them. A still is a picture (sRGB, read in linear
+light, with mips); an animation's sheet and data (`holdData`, for a `MaskField`) are plain, with none.
+
+**Held, then closed.** A node naming a closed feed draws nothing, and one fading it out stops at once, so a feed is
+closed only when it is past the budget and nobody holds it; the renderer then frees it once no frame in flight samples
+it. Show pictures through a `Textures.Plate` (`textures.plate(node).show(picture, region)`): it sets the node's image
+and holds what the node shows and what it showed before, which it may still be fading out, letting go of that one
+only when the next is given. `hold` is the bare hold, for a feed that goes somewhere a plate does not.
 
 **A file that plays is a movie, not a sheet.** `Pictures.of(path, ...)` decodes only the first frame of an animated GIF,
 WebP or APNG and gives it a `Motion`; `ImageView` shows that frame, and a `Player` plays the file into a feed of three
