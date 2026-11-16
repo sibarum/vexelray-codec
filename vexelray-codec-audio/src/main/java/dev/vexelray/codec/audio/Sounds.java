@@ -23,8 +23,10 @@ import java.util.Set;
  * no sound device: each comes back as a {@link Cued} with no track and a line saying why, so the caller says so and
  * the next file is unaffected.
  *
- * <p>Blocking: {@link #open} reads enough of the file to know its streams and opens the device. Run it in
- * a {@code @Job}.
+ * <p>Blocking: {@link #open} reads enough of the file to know its streams and opens the device. Its track cannot
+ * leave the thread that opened it as a job's answer (a job's reply carries values only), so a GUI that plays sound
+ * holds a track from {@link #cue}, which returns at once and opens on a thread of its own, and asks a job what a file is
+ * with {@link #probe}, which answers with values.
  */
 public final class Sounds {
 
@@ -93,6 +95,53 @@ public final class Sounds {
         }
         String identity = describe(audio.codec(), audio.channels(), audio.sampleRate());
         return new Cued(path, identity, new Track(audio, identity));
+    }
+
+    /**
+     * {@code path}'s sound as a {@link Track}, at once: the file opened, as {@link #open} opens it, on a thread of its
+     * own, and the track steered meanwhile (see {@link Track}). So a GUI thread, which may not wait for a disk or a
+     * device, holds it as it holds a video's {@code Player}. Never blocks and never throws; a file that does not open
+     * is the track's {@link Track#failure}. The track is the caller's to close, opened or not.
+     */
+    public static Track cue(Path path) {
+        Track track = new Track(path);
+        Path name = path.getFileName();
+        Thread.ofPlatform().daemon().name("sound " + (name == null ? path : name)).start(() -> {
+            Cued cued;
+            try {
+                cued = open(path);
+            } catch (RuntimeException | LinkageError e) {
+                cued = Cued.none(path, "unreadable: " + e.getClass().getSimpleName());
+            }
+            track.land(cued);
+        });
+        return track;
+    }
+
+    /**
+     * What {@code path} is as sound, as values a job can send: opened with no device, looked at and closed again,
+     * whatever {@link #OUTPUT} says. Blocking: run it in a {@code @Job}.
+     */
+    public static Sounded probe(Path path) {
+        try {
+            if (Files.isDirectory(path)) {
+                return Sounded.none(path, "a folder");
+            }
+            if (!Files.isReadable(path)) {
+                return Sounded.none(path, Files.exists(path) ? "unreadable" : "not found");
+            }
+        } catch (RuntimeException e) {
+            return Sounded.none(path, "unreadable: " + e.getClass().getSimpleName());
+        }
+        try (Audio audio = Ffmpeg.openAudio(path, Audio.Output.NOWHERE)) {
+            return new Sounded(path, true, describe(audio.codec(), audio.channels(), audio.sampleRate()));
+        } catch (RuntimeException e) {
+            LOG.debug("{} did not open as sound: {}", path, e.getMessage());
+            return Sounded.none(path, unopened(e.getMessage()));
+        } catch (LinkageError e) {
+            unavailable(e);
+            return Sounded.none(path, "the sound decoder is unavailable");
+        }
     }
 
     /** The decoder, for a log line or an about box. */

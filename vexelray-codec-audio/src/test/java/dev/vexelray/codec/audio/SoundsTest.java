@@ -106,6 +106,66 @@ class SoundsTest {
         }
     }
 
+    /** A cued track is steered at once: a seek and play asked before it is open are what it does once it is. */
+    @Test
+    void aCuedTrackKeepsWhatWasAskedUntilItIsOpen() throws Exception {
+        try (Track t = Sounds.cue(fixture("tone.flac"))) {
+            t.volume(0.5f);
+            t.seek(2_000);
+            t.play();
+            assertEquals(2_000, t.position(), "where it was sent, open or not");
+            assertTrue(t.playing());
+            long giveUp = System.nanoTime() + 3_000_000_000L;
+            while (!t.opened() && System.nanoTime() < giveUp) {
+                Thread.sleep(5);
+            }
+            assertTrue(t.opened(), t.toString());
+            assertEquals("FLAC sound · mono · 48 kHz", t.identity());
+            assertEquals("", t.failure());
+            while (t.position() < 2_300 && System.nanoTime() < giveUp) {
+                Thread.sleep(10);
+            }
+            long at = t.position();
+            assertTrue(at >= 2_300 && at < 3_100, "played on from where it was sent: " + at);
+        }
+    }
+
+    @Test
+    void aCuedTrackClosedBeforeItOpensClosesItsSound() throws Exception {
+        Track t = Sounds.cue(fixture("tone.wav"));
+        t.close();
+        assertTrue(t.closed());
+        Thread.sleep(300);
+        assertFalse(t.opened(), "closed first, so its sound is let go as it lands");
+        t.play();
+        assertTrue(t.ended());
+    }
+
+    @Test
+    void aCuedFileThatIsNotSoundSaysWhy(@TempDir Path dir) throws Exception {
+        Path text = Files.writeString(dir.resolve("notes.mp3"), "not an mp3 at all");
+        try (Track t = Sounds.cue(text)) {
+            long giveUp = System.nanoTime() + 3_000_000_000L;
+            while (t.failure().isEmpty() && System.nanoTime() < giveUp) {
+                Thread.sleep(5);
+            }
+            assertEquals("not sound", t.failure());
+            assertFalse(t.opened());
+            assertTrue(t.ended());
+            t.play();
+            assertFalse(t.playing(), "a track that never opened never plays");
+        }
+    }
+
+    @Test
+    void aProbeSaysWhatAFileIsAndKeepsNothingOpen(@TempDir Path dir) throws IOException {
+        Sounded s = Sounds.probe(fixture("tone.opus"));
+        assertTrue(s.sound());
+        assertEquals("Opus sound · mono · 48 kHz", s.identity());
+        assertEquals(Sounded.none(dir, "a folder"), Sounds.probe(dir));
+        assertFalse(Sounds.probe(fixture("rgb.webm")).sound());
+    }
+
     @Test
     void namesSoundFiles() {
         assertTrue(Sounds.named(Path.of("a", "Song.FLAC")));

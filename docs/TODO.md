@@ -65,3 +65,13 @@ Footage converts a frame only if it's wanted when it is decoded. A frame of a va
 stand for later numbers too (the next frame comes more than one number on) has no chain for them, so they stay
 missing and the decoder seeks back for them. That's correct, but slow for such streams. If it matters, ffwrap could
 keep the previous decoded frame referenced, so it can still be converted once its span is known.
+
+## A track's length
+
+`Track` has no `duration()`, so a player of sound files (Rasterware, 2026-11-15) cannot draw a seek track or say how
+long a song is. ffmpeg-wrapper's `Audio` does not say it either: its shim has `ffw_duration_us` for a `FfwVideo` only.
+It wants an `ffw_audio_duration_us` beside it in `native/ffwrap/audio.c` (the format's duration, else the stream's, as
+`ffw_duration_us` reads them, -1 where neither says), `Audio.durationMicros()`, and `Track.duration()` in ms, -1
+unknown and until a cued track is open. That is a rebuild of the shim on Windows and on Linux, whose decoding build
+has not been run yet, and `CApi` looks every function up when it loads, so a jar whose natives lack it fails to load
+at all: both platforms' natives have to be rebuilt together.

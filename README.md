@@ -265,14 +265,30 @@ Not yet: the display matrix's **rotation** (phone video shot upright plays on it
 ### vexelray-codec-audio
 
 ```
-dev.vexelray.codec.audio        sound, and no GUI type. Sounds.open blocks: run it on Gui.offload().
+dev.vexelray.codec.audio        sound, and no GUI type. Sounds.open and Sounds.probe block: run them on Gui.offload().
   Sounds                        a file opened as a Track, whatever its format. A failure is a reason, never an
-                                exception: "not sound", "damaged sound", "no sound device".
+                                exception: "not sound", "damaged sound", "no sound device". Sounds.cue returns a Track at
+                                once and opens it on a thread of its own; Sounds.probe says what a file is, as values.
   Cued                          what Sounds.open returns: what the file is ("MP3 sound · stereo · 44.1 kHz"), and its
                                 Track, or why not.
+  Sounded                       what Sounds.probe returns: whether the file is sound, and what it is or why not. Nothing
+                                open, so a job can answer with it.
   Track                         the sound, paused at its start: play, pause, seek, volume and compression, the position
-                                being heard, and what was just heard, for a meter. Steered from any thread; never
-                                throws once open.
+                                being heard, and what was just heard, for a meter. Steered from any thread, cued or
+                                open; never throws.
+```
+
+**A GUI cues a track; it does not open one.** `Sounds.open` blocks, and its `Track` cannot be a job's answer, which
+carries values only (vexelray-framework's T2.4). So a GUI does what it does with a video's `Player`: it holds a track
+from `Sounds.cue`, which returns at once, and steers it from its own thread. Play, a seek, the volume and the
+compression asked before the file is open are kept and given to it once it is; until then `position()` is where it was
+sent, `opened()` is false, and a file that never opens says why in `failure()`. A job that only needs to know what a
+file is (a viewer reading the folder ahead) asks `Sounds.probe`, which opens the file with no device and closes it.
+
+```java
+Track t = Sounds.cue(path);           // at once, on the GUI thread
+t.volume(0.8f);
+t.play();                             // heard as soon as it is open
 ```
 
 ```java
@@ -311,7 +327,7 @@ position; every call after is answered from there.
 
 Not yet: a track's **duration** and **tags** (title, artist, cover), which need the wrapper to say them; **EQ** and
 **loudness normalization** between tracks; a **dialogue boost** in the 5.1 mixdown; several sounds **mixed** on one
-device, and short sounds played from memory; a GUI half, a meter or a scope over `heard`; and moving
+device, and short sounds played from memory; a meter or a scope over `heard`; and moving
 `vexelray-codec-video`'s own `Sound` onto this module.
 
 ### vexelray-codec-mesh
