@@ -40,6 +40,7 @@ class SoundsTest {
         assertEquals(identity, c.identity());
         try (Track t = c.track()) {
             assertEquals(identity, t.identity());
+            assertEquals(3_000, t.duration(), 60, "three seconds, as the file says");
             assertEquals(0, t.position(), "paused at the start");
             assertFalse(t.ended());
         }
@@ -115,6 +116,8 @@ class SoundsTest {
             t.play();
             assertEquals(2_000, t.position(), "where it was sent, open or not");
             assertTrue(t.playing());
+            boolean early = !t.opened();
+            long before = t.duration();
             long giveUp = System.nanoTime() + 3_000_000_000L;
             while (!t.opened() && System.nanoTime() < giveUp) {
                 Thread.sleep(5);
@@ -122,6 +125,8 @@ class SoundsTest {
             assertTrue(t.opened(), t.toString());
             assertEquals("FLAC sound · mono · 48 kHz", t.identity());
             assertEquals("", t.failure());
+            assertTrue(!early || before == -1, "no length until open: " + before);
+            assertEquals(3_000, t.duration(), 60);
             while (t.position() < 2_300 && System.nanoTime() < giveUp) {
                 Thread.sleep(10);
             }

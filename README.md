@@ -273,9 +273,9 @@ dev.vexelray.codec.audio        sound, and no GUI type. Sounds.open and Sounds.p
                                 Track, or why not.
   Sounded                       what Sounds.probe returns: whether the file is sound, and what it is or why not. Nothing
                                 open, so a job can answer with it.
-  Track                         the sound, paused at its start: play, pause, seek, volume and compression, the position
-                                being heard, and what was just heard, for a meter. Steered from any thread, cued or
-                                open; never throws.
+  Track                         the sound, paused at its start: play, pause, seek, volume and compression, its length,
+                                the position being heard, and what was just heard, for a meter. Steered from any
+                                thread, cued or open; never throws.
 ```
 
 **A GUI cues a track; it does not open one.** `Sounds.open` blocks, and its `Track` cannot be a job's answer, which
@@ -325,7 +325,7 @@ heard at once. How it works, and what it measures, is in `ffmpeg-wrapper`'s READ
 **Lost, not thrown.** Should the device go while a track plays, the track logs it, falls silent and holds its
 position; every call after is answered from there.
 
-Not yet: a track's **duration** and **tags** (title, artist, cover), which need the wrapper to say them; **EQ** and
+Not yet: a track's **tags** (title, artist, cover), which need the wrapper to say them; **EQ** and
 **loudness normalization** between tracks; a **dialogue boost** in the 5.1 mixdown; several sounds **mixed** on one
 device, and short sounds played from memory; a meter or a scope over `heard`; and moving
 `vexelray-codec-video`'s own `Sound` onto this module.

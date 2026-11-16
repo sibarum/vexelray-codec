@@ -66,12 +66,9 @@ stand for later numbers too (the next frame comes more than one number on) has n
 missing and the decoder seeks back for them. That's correct, but slow for such streams. If it matters, ffwrap could
 keep the previous decoded frame referenced, so it can still be converted once its span is known.
 
-## A track's length
+## A track's length on Linux
 
-`Track` has no `duration()`, so a player of sound files (Rasterware, 2026-11-15) cannot draw a seek track or say how
-long a song is. ffmpeg-wrapper's `Audio` does not say it either: its shim has `ffw_duration_us` for a `FfwVideo` only.
-It wants an `ffw_audio_duration_us` beside it in `native/ffwrap/audio.c` (the format's duration, else the stream's, as
-`ffw_duration_us` reads them, -1 where neither says), `Audio.durationMicros()`, and `Track.duration()` in ms, -1
-unknown and until a cued track is open. That is a rebuild of the shim on Windows and on Linux, whose decoding build
-has not been run yet, and `CApi` looks every function up when it loads, so a jar whose natives lack it fails to load
-at all: both platforms' natives have to be rebuilt together.
+`Track.duration()` reads ffmpeg-wrapper's `ffw_audio_duration_us` (2026-11-15), rebuilt into Windows' shim only. The
+Linux natives predate it, so there a track's length is -1 and a player shows no seek track for a sound file; the
+lookup is optional, so nothing else changes. It comes with the next Linux decoding build
+(`ffmpeg-wrapper-linux/native/build-in-container.sh`, not yet run).

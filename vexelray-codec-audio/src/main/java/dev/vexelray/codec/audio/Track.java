@@ -141,6 +141,18 @@ public final class Track implements AutoCloseable {
         return audio == null ? 0 : audio.sampleRate();
     }
 
+    /**
+     * How long the whole sound is, in ms, as its file says: the container's length, else the stream's. -1 where neither
+     * says, while a cued track is opening, and where ffmpeg-wrapper's natives are older than its length.
+     */
+    public synchronized long duration() {
+        if (audio == null) {
+            return -1;
+        }
+        long us = audio.durationMicros();
+        return us < 0 ? -1 : us / 1000;
+    }
+
     /** Start the sound from {@link #position}. Playing already, nothing changes. */
     public synchronized void play() {
         wanted = true;
