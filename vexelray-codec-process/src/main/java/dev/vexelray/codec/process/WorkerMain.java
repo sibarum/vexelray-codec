@@ -25,11 +25,19 @@ public final class WorkerMain {
         System.setOut(System.err);   // the channel's alone from here: a stray print would be read as a frame
         Handlers handlers = new Handlers();
         handlers.on(Worker.HELLO, hello -> new long[] {Worker.PROTOCOL, ProcessHandle.current().pid(), System.nanoTime()});
+        java.util.List<WorkerOps> all = new java.util.ArrayList<>();
         for (WorkerOps ops : ServiceLoader.load(WorkerOps.class)) {
             ops.register(handlers);
+            all.add(ops);
         }
         Channel channel = new Channel("decoder worker", System.in, wire,
                 ProcessHandle.current().parent().orElse(null), handlers);
+        all.forEach(ops -> ops.connected(channel));
+        try {
+            channel.sayPreamble();
+        } catch (java.io.IOException e) {
+            System.exit(0);   // no application to talk to
+        }
         channel.runHere();
         // The application closed it, or is gone. Whatever native threads a decoder left running end with the process.
         System.exit(0);

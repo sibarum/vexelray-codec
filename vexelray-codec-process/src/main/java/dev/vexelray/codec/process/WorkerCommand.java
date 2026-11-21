@@ -24,6 +24,11 @@ final class WorkerCommand {
 
     /** The property that names a worker executable outright. */
     static final String PROPERTY = "vexelray.codec.worker";
+    /**
+     * More options for a worker on a JVM, space-separated: a profile of the worker ({@code -XX:StartFlightRecording=
+     * filename=worker-%p.jfr}), a debugger. Not passed on as a property.
+     */
+    static final String JVM_ARGS = "vexelray.codec.worker.jvmArgs";
     /** The worker's executable's name, without an extension. */
     static final String NAME = "vexelray-decoder";
     /** System properties a worker on a JVM is given as this process has them: what decoders and probes read. */
@@ -68,12 +73,20 @@ final class WorkerCommand {
         // A worker that dies in native code is expected: its crash report goes with the temporary files, and no core.
         c.add("-XX:-CreateCoredumpOnCrash");
         c.add("-XX:+DisplayVMOutputToStderr");
+        // Standard output is the channel's alone: the JVM's own logging (a profiler's "Started recording", a warning)
+        // goes to standard error, or it would be read as a frame.
+        c.add("-Xlog:disable");
+        c.add("-Xlog:all=warning:stderr");
         c.add("-XX:ErrorFile=" + Path.of(System.getProperty("java.io.tmpdir"), NAME + "-hs_err_pid%p.log"));
         for (Map.Entry<Object, Object> e : System.getProperties().entrySet()) {
             String k = String.valueOf(e.getKey());
-            if (!k.equals(PROPERTY) && PASSED_ON.stream().anyMatch(k::startsWith)) {
+            if (!k.equals(PROPERTY) && !k.equals(JVM_ARGS) && PASSED_ON.stream().anyMatch(k::startsWith)) {
                 c.add("-D" + k + "=" + e.getValue());
             }
+        }
+        String more = System.getProperty(JVM_ARGS, "").strip();
+        if (!more.isEmpty()) {
+            c.addAll(List.of(more.split("[ \\t]+")));
         }
         c.add("-cp");
         c.add(System.getProperty("java.class.path"));

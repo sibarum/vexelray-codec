@@ -88,11 +88,37 @@ public final class Footage implements Playable {
         }
     };
 
+    /**
+     * A video's frames alone, its sound left unplayed: what a {@code VideoView} plays a {@link Clip} as, which was opened
+     * with no sound. Opens the file again, as {@link #SOURCE} does, so it can be played in the decoder worker.
+     */
+    public static final Motion.Source SILENT = new Motion.Source() {
+        @Override
+        public Playable open(Motion motion, int side) throws IOException {
+            Opened o = Videos.open(motion.stamp().path(), side);
+            if (!o.video()) {
+                throw new IOException(o.identity());
+            }
+            try {
+                return new Footage(o.clip());
+            } catch (RuntimeException e) {
+                o.clip().close();
+                throw e;
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "Footage.SILENT";
+        }
+    };
+
     /** What {@link #SOURCE} is called where a motion crosses between the application and the decoder worker. */
     public static final String NAME = "footage";
 
     static {
         dev.vexelray.codec.image.PictureWire.name(NAME, SOURCE);
+        dev.vexelray.codec.image.PictureWire.name("footage-silent", SILENT);
     }
 
     private static final Log LOG = Log.of("codec.video");

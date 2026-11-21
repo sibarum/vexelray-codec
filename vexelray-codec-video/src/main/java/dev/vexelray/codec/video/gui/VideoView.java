@@ -109,8 +109,11 @@ public final class VideoView {
         width = clip.info().width();
         height = clip.info().height();
         lengthMicros = info.durationMicros();
+        // Played from its file in a decoder worker, as every player is (Rasterware's FN-47), at the clip's size and
+        // with no sound, as the clip itself would have played; the clip, open here, has nothing more to do.
         Motion motion = new Motion(clip.stamp(), Footage.count(info), Math.max(1, info.durationMicros() / 1000), 0,
-                (m, side) -> new Footage(clip), true);
+                Footage.SILENT, true);
+        clip.close();
         Feed feed = Player.feed(Seams.of(gui).feeds(), clip.width(), clip.height());
         Player p = Player.play(feed, motion, this::changed);
         p.loop(loop);

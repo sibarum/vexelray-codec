@@ -1,7 +1,7 @@
 # The decoder worker: native decoding in a process of its own
 
-Status: **steps 1 and 2 built 2026-11-21** (shared memory for feeds; the worker and every one-off decode).
-Playback (step 3) and packaging (step 4) below. The design is Rasterware's FN-47 (`Pix/docs/framework-notes.md`,
+Status: **steps 1 to 3 built 2026-11-21** (shared memory for feeds; the worker and every one-off decode; playback in
+a worker per video). Packaging (step 4) below. The design is Rasterware's FN-47 (`Pix/docs/framework-notes.md`,
 "Where the boundary sits"); this says what was built, the decisions taken in the building, and what is not yet seen.
 
 ## Why
@@ -19,7 +19,8 @@ file it was decoding.
 | `Videos.poster`, `probe`, `slides`, `decoder` (FFmpeg) | `Videos.named`, `extensions`, `clock` |
 | `Sounds.probe`, `decoder` (FFmpeg) | `Sounds.named`, `extensions` |
 | `Pictures.of`, `decode`, `resource` past an SDG check (imagelib) | SDG drawings (`Sdgs`): Java, read here |
-| playback, step 3 | the feed, its slots, every transform |
+| every `Player`'s playback: the decoder, pacing, sound and its clock (`Playing`) | the feed, its slots, every transform; `Player` (`Playback`) |
+| `VideoView.play(Clip)`: the clip's file, played again there (`Footage.SILENT`) | the clip itself, closed at once |
 
 A decoder written in Java stays in the application: it cannot corrupt the native heap, and moving it would only add a
 copy.
@@ -51,7 +52,58 @@ copy.
   (`PictureWire.name`), the same on both sides, so `motion.source() == Motion.ANIMATION` holds in the application as
   before.
 
-## Decided in the building
+## Playback (step 3): a worker per video
+
+`Player`'s public surface is as it was (FN-47, 3). What changed is where it runs:
+
+- **The engine is `Playing`**: what `Player`'s thread did, word for word, against a `Producer`, the feed's producer
+  half (every call that thread makes on its feed). In the application a test's player (`Player.forTest`) runs it
+  in-process against the feed itself (`Producer.of`), so the pacing is still tested by hand. Every other player
+  (`Player.play`) is a `Playback`, and the engine runs in a worker started for that video, against a `RemoteProducer`.
+- **The feed's producer half crosses as messages** (`PlayerWire`; FN-47, 5). `take`, `reclaim`, `letGo`, `stage`,
+  `stageLent` and `lend` are calls with replies; hand-overs, drops, the feed's time and the stale floor are notes, in
+  order with them. In the application they arrive on the channel's one reader thread, which makes them on the feed, so
+  the feed still has one producer thread and its contract is unchanged. `lend` answers with a new chunk's section,
+  duplicated into the worker. The feed's time, stale floor and the stamps handed over are mirrored in the worker, so
+  the engine reads them without asking. Times the worker says are on the application's clock, by the measured offset.
+- **The memory is the feed's, shared** (step 1). Lent: the worker's decoder writes into the feed's chunks, which it
+  maps. Staged on a sharing device: into the staging's section. Otherwise (a feed in the heap, a tree no window has
+  shown; a device that imports no host memory) the frame crosses with its hand-over (`HAND_OVER_COPY`): the one case a
+  frame is copied, and never a feed in a window on a device that imports host memory. A feed lends memory to a worker
+  only where it will be shared (`Feed.shareable`).
+- **Nothing the worker says is trusted** (7): a slot it did not take, planes outside their chunk (`Feed.checkPlanes`), a
+  copy of the wrong size, a restaging that differs, and it is ended as a dead one is, never a copy recorded.
+- **Readouts without asking** (3): the worker says what a transport bar shows (`Playing.Readout`) after every change and
+  after every command, numbered by the last command it followed, and again whenever it differs from what it last said
+  (a decoder that failed on its own thread). The application takes a readout for the transport only once it follows
+  the last command sent, so a play just asked for reads as asked. The position is read from the feed's own time, so it
+  moves between messages; the frames' starts come once, so `frame` and `startOf` are exact; what the sound was heard
+  as is a ring of shared memory the worker fills every 20 ms, read under a sequence number.
+- **Commands run off the reader**: in the worker, opening and the transport's commands run in order on a thread of
+  their own, since a command takes the engine's lock and the engine, holding it, waits on the application for a slot,
+  whose answer the reader must be free to read.
+- **A worker's death** (8): the slots it took are dropped, its tokens let go, and another worker plays on from
+  `position()`, told the last stamp handed over (`Playing.resumeAfter`), so its stamps come after the old one's and the
+  frame on screen stays until a newer one is due. A second death within 5 s and 3 s of the same place is a crash loop:
+  the video stops, the frame on screen staying, and `failure()` says "the decoder crashed playing it".
+- **One worker per playback** (8): started by `Player.play` on a thread of its own, so `play` still returns at once;
+  ended a moment after `close`, once its decoder has closed and let go of the memory (its `SHUT`), or 5 s on if it
+  has not.
+
+### Decided in the building, step 3
+
+- **A clip is played from its file.** `VideoView.play(Clip)` used to wrap the open clip in a `Footage` in the
+  application. A clip cannot cross, so its file is played in the worker, at the clip's size and with no sound, as
+  before (`Footage.SILENT`, named `footage-silent`), and the clip is closed at once.
+- **A worker's first bytes are a preamble**, and the application reads past anything before it (into the log): a JVM
+  prints to its standard output before `main` runs (JFR's "Started recording"), which the first profile run read as a
+  frame of 1.5 GB. A JVM worker also sends its own logging to standard error (`-Xlog`).
+- **A worker pacing frames holds a fine timer** (`dev.vexelray.os.FineTimer`, vexelray-os): on Windows a process with no
+  window has its timer requests ignored, as a window's are not; the worker opts out of that throttling and asks for
+  1 ms as a window does.
+- **`vexelray.codec.worker.jvmArgs`** gives a JVM worker more options (a profiler), not passed on as a property.
+
+## Decided in the building: the worker
 
 - **The worker's code is the codec's, so its executable is built here**, in `vexelray-codec-worker`, not in
   ffmpeg-wrapper as FN-47 first placed it: the worker runs `Footage`, `Movie` and the `Player`'s pacing, which sit above
@@ -72,16 +124,44 @@ copy.
   killer answered as crashed, the next answered by a fresh worker; a missing worker named.
 - `vexelray-codec-worker` `Fn46WitnessTest`: FN-46's loop, `Videos.poster(webm, 0, true)` and `Videos.poster(webm, 192)`
   on an AV1 WebM the codec's own recorder wrote, 150 rounds, the worker ended from outside every 50, as a crash would:
-  every round answered, 4 workers. *Not seen:* FFmpeg corrupting its heap on its own in those rounds; the longer run is
-  noted below when it has been made.
-- The codec modules' own suites (image 94, video 48, audio 16) pass with their decodes in a JVM worker.
+  every round answered, 4 workers; run for 2,000 rounds, 4,000 posters and 41 workers. *Not seen:* FFmpeg corrupting
+  its heap on its own: 2,000 rounds on one worker (`-Dfn46.killEvery=0`), 4,000 posters, no death. So the crash FN-46
+  saw has not been reproduced here, and what is witnessed is a worker's death, by a kill and (`WorkerTest`) by a write
+  through a wild pointer, costing nothing but the request it was on.
+- `vexelray-codec-worker` `PlaybackWitnessTest`, on the laptop's RTX 5070 Ti with `VK_EXT_external_memory_host`: a
+  3 s AV1 WebM played by `Player.play` into a device feed, in a worker of its own; the feed lent and shared; twenty
+  frames in, the slot on screen landed from the pages the worker's decoder wrote, and the video's; a pause holds the
+  feed's time; a seek and play go on from there; closed, the memory is let go. And the worker killed from outside as a
+  crash ends it: thirty frames later another worker is playing it, no failure; killed again near the same place, the
+  video stops and says why.
+- The codec's whole reactor passes with every decode and every playback in JVM workers (process 7, image 94, video 48,
+  audio 16, worker 3, and the rest), `PlayerTest`'s 19 among them, in-process as before; `SoundPlayerTest` plays a
+  video with its sound in a worker, compression and meter included.
+- **The profile** (as device-feed.md step 3 took its own): the codec's video-player demo, a background run driven by
+  ottermate, a 1920 x 1080 30 fps AV1 WebM of 30 s (SVT-AV1, a moving pattern), JFR (`settings=profile`) in the
+  application and in each worker JVM (`vexelray.codec.worker.jvmArgs`), dumped at 0:27, against the same demo with the
+  codec from before this work, in-process. Process CPU, from `jdk.CPULoad`: before, the application 0.77 cores; after,
+  the application 0.57, the playback worker 0.23 and the one-off worker 0.02, 0.81 in all, within this machine's
+  noise (other sessions were running two applications beside it). Java samples on a frame-copy path
+  (`MemorySegment.copy`, `System.arraycopy`, `Footage.pack`, `Playback.copyIn`): none in either process after, none
+  before; the one `MemorySegment.copy` sampled in the application after is a native string being read. FFmpeg's own
+  threads are native and not sampled by JFR, as before. The rate shown was 19 to 30 fps in both builds, from run to
+  run, on this clip and this machine's load at the time; a decode-only loop reads the clip at 1,500 fps, so neither
+  build's rate is the decoder's, and the worker does not change it.
 
 ## Not yet
 
-- **Not moved to the worker yet**, still in the application's process: `Videos.open` and the `Clip`, `Reel` and
-  `VideoView` over it; `VideoGlimpses` (a timeline's frames under the pointer); `Sounds.open` / `cue` and `Track` (a
-  sound file playing); `Original` and `MaskField` (imagelib, a still at full size and an SVG mask); the recorder
+- **Not moved to the worker yet**, still in the application's process: `Videos.open` and the `Clip` and `Reel`
+  over it (a `VideoView` plays a clip's file in a worker, but `Reel` decodes a clip here); `VideoGlimpses` (a
+  timeline's frames under the pointer); `Sounds.open` / `cue` and `Track` (a sound file playing); `Original` and `MaskField` (imagelib, a still at full size and an SVG mask); the recorder
   (`ffmpeg-wrapper-record`, FN-46 found it innocent). Rasterware uses `Sounds.cue`; the others it does not.
+- **A crash in a Track** (`Sounds.cue`, which Rasterware uses for a sound file) still ends the application: a
+  playing sound is native and should be a worker's as a video is (FN-47, 1); its readouts and transport are
+  `Player`'s shape, so `Playback`'s pattern fits, but it is not built.
+- **A video's feed in a window on a device that imports no host memory** (MoltenVK, if it does not) is written
+  across the pipe (`HAND_OVER_COPY`): one copy per frame there. Not seen; this laptop's device imports it.
+- **A playback's worker starts in tens of milliseconds as a native image** (FN-47), not measured: on a JVM it is
+  about half a second, behind the poster already on screen.
 - **A request that hangs** (a decoder in an endless loop) is waited on for ever: there is no timeout.
 - **Linux**: the worker runs (pipes and a JVM), but sections are not handed to it, so large bytes cross the pipe and a
   feed cannot be lent to it (vexelray-os-api `Section`). Not run there. **macOS**: no sections; not run.

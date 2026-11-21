@@ -10,4 +10,11 @@ package dev.vexelray.codec.process;
 public interface WorkerOps {
 
     void register(Handlers handlers);
+
+    /**
+     * The channel the worker talks to the application on, once it is made, before anything is read from it: for ops
+     * that call the application back (a playback's feed). Nothing by default.
+     */
+    default void connected(Channel channel) {
+    }
 }

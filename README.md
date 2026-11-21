@@ -78,7 +78,9 @@ dev.vexelray.codec.image.gui    on vexelray-gui.
                                 time (Feed.time); a part's asked half shows feed.due(frame). Play, pause, hold, seek,
                                 step, loop, volume, mute and compression from any thread, and what its sound was just
                                 heard as. No krono and no lock the GUI thread waits on: what replaced 0.1's Playback
-                                (step 5 of vexelray-gui's frame-contract.md). positionOf is a seek bar's place.
+                                (step 5 of vexelray-gui's frame-contract.md). positionOf is a seek bar's place. It plays
+                                in a decoder worker of its own, writing into the feed's shared memory, so a decoder that
+                                crashes costs that video (docs/decoder-worker.md).
   ImageStarter                  for a framework application: Textures, built with the tree.
 ```
 

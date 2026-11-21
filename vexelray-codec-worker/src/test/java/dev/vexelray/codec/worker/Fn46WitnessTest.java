@@ -38,6 +38,7 @@ class Fn46WitnessTest {
     void anAv1PosterReadAgainAndAgainNeverTakesThisProcessDown() {
         Path webm = Av1Fixture.write(dir.resolve("fn46.webm"), 320, 240, 2);
         int rounds = Integer.getInteger("fn46.rounds", 150);
+        int killEvery = Integer.getInteger("fn46.killEvery", 50);   // 0: only FFmpeg ends a worker
         Set<Long> workers = new HashSet<>();
         int answered = 0;
         int crashed = 0;
@@ -60,7 +61,7 @@ class Fn46WitnessTest {
                 assertEquals(192, thumb.picture().frameWidth());
             }
             ProcessHandle.current().children().forEach(c -> workers.add(c.pid()));
-            if (i % 50 == 25) {
+            if (killEvery > 0 && i % killEvery == killEvery / 2) {
                 // As a crash would end it, from outside and with nothing said.
                 ProcessHandle.current().children().forEach(ProcessHandle::destroyForcibly);
             }
@@ -68,6 +69,8 @@ class Fn46WitnessTest {
         System.err.println("FN-46 against the worker: " + rounds + " rounds, " + answered + " posters, " + crashed
                 + " the decoder crashed on, " + workers.size() + " workers");
         assertTrue(answered > 0);
-        assertTrue(workers.size() >= 1 + rounds / 50, "a worker ended is started again: " + workers.size() + " seen");
+        if (killEvery > 0) {
+            assertTrue(workers.size() >= 1 + rounds / killEvery, "a worker ended is started again: " + workers.size());
+        }
     }
 }

@@ -108,6 +108,7 @@ public final class Channel implements AutoCloseable {
                 LOG.warn("{}: {} said something unreadable along the way: {}", name, op.name(), e.toString());
             }
         };
+        byte[] body = encode(op.name(), op.args(), args);
         Pending p = new Pending(new CompletableFuture<>(), heard);
         pending.put(id, p);
         String g = gone;
@@ -116,7 +117,7 @@ public final class Channel implements AutoCloseable {
             throw new WorkerGone(g);
         }
         try {
-            send(CALL, id, op.name(), body(op.args(), args));
+            send(CALL, id, op.name(), body);
         } catch (IOException e) {
             ended("its pipe broke: " + e.getMessage());
         }
@@ -151,8 +152,9 @@ public final class Channel implements AutoCloseable {
         if (gone != null) {
             return;
         }
+        byte[] body = encode(note.name(), note.args(), args);
         try {
-            send(NOTE, 0L, note.name(), body(note.args(), args));
+            send(NOTE, 0L, note.name(), body);
         } catch (IOException e) {
             ended("its pipe broke: " + e.getMessage());
         }
@@ -185,6 +187,18 @@ public final class Channel implements AutoCloseable {
 
     // ------------------------------------------------------------------ the wire
 
+    /**
+     * {@code value}, written: a value its codec cannot write (a motion whose source has no name) is the caller's mistake,
+     * {@link IllegalArgumentException}, and the channel goes on.
+     */
+    private <T> byte[] encode(String what, Codec<T> codec, T value) {
+        try {
+            return body(codec, value);
+        } catch (IOException e) {
+            throw new IllegalArgumentException(what + " cannot be sent: " + e.getMessage(), e);
+        }
+    }
+
     private <T> byte[] body(Codec<T> codec, T value) throws IOException {
         Out o = new Out(peer);
         codec.write(o, value);
@@ -207,9 +221,63 @@ public final class Channel implements AutoCloseable {
         }
     }
 
+    /**
+     * What a worker writes before its first frame, and what the application's side reads up to: a JVM prints to its
+     * standard output before the worker's main runs (a profiler's "Started recording"), which is the channel's pipe, so
+     * whatever comes before this is said in the log and skipped, never read as a frame.
+     */
+    static final byte[] PREAMBLE = {0, 'V', 'X', 'D', 'W', 1};
+    /** The most bytes skipped before the preamble: past it the other end is not a worker. */
+    private static final int MAX_BEFORE_PREAMBLE = 1 << 20;
+
+    /** Read past whatever comes before the {@link #PREAMBLE}, saying it in the log. The application's side. */
+    private volatile boolean syncs;
+
+    /** This side reads up to the other's {@link #PREAMBLE} first: a worker's application end. Before {@link #start}. */
+    void expectPreamble() {
+        syncs = true;
+    }
+
+    /** Write the {@link #PREAMBLE}: a worker's first bytes. */
+    void sayPreamble() throws IOException {
+        synchronized (out) {
+            out.write(PREAMBLE);
+            out.flush();
+        }
+    }
+
+    private void skipToPreamble() throws IOException {
+        ByteArrayOutputStream before = new ByteArrayOutputStream();
+        int matched = 0;
+        while (matched < PREAMBLE.length) {
+            int b = in.read();
+            if (b < 0) {
+                throw new EOFException("its pipe ended before it said it was a worker: " + before);
+            }
+            if (b == (PREAMBLE[matched] & 0xFF)) {
+                matched++;
+                continue;
+            }
+            before.write(PREAMBLE, 0, matched);
+            matched = b == PREAMBLE[0] ? 1 : 0;
+            if (matched == 0) {
+                before.write(b);
+            }
+            if (before.size() > MAX_BEFORE_PREAMBLE) {
+                throw new IOException("a megabyte said before it said it was a worker");
+            }
+        }
+        if (before.size() > 0) {
+            LOG.info("{} said before its first frame: {}", name, before.toString(StandardCharsets.UTF_8).strip());
+        }
+    }
+
     private void read() {
         String how = "its pipe ended";
         try {
+            if (syncs) {
+                skipToPreamble();
+            }
             while (true) {
                 int length = in.readInt();
                 if (length < 11 || length > MAX_FRAME) {

@@ -473,6 +473,42 @@ class PlayerTest {
         assertTrue(s.closed);
     }
 
+    /**
+     * A file that opens but whose frames cannot be staged (Rasterware's Linux image: an FFM call the native image had no
+     * registration for, failing as the feed was staged) says why and is closed, as one that will not open does.
+     */
+    @Test
+    void framesThatCannotBeStagedAreRefusedWithAReasonAndTheFileClosed() {
+        Strip s = new Strip(3, 10, false) {
+            @Override
+            public void mips(boolean wanted) {
+                throw new IllegalStateException("native call failed: vkGetDeviceProcAddr(vkCmdBlitImage)",
+                        new LinkageError("no registration for the downcall"));
+            }
+        };
+        Motion motion = new Motion(new Stamp(Path.of("strip.gif"), 1, 1), 3, 30, 0);
+        Player p = Player.forTest(Player.feed(W, H, new byte[W * H * 4]), motion, () -> now, (m, side) -> s);
+        assertFalse(p.open());
+        assertNotNull(p.failure());
+        assertTrue(s.closed);
+    }
+
+    /** The same for an {@code Error} rather than an exception, which a missing native-image registration is. */
+    @Test
+    void anErrorStagingTheFramesIsRefusedTooAndTheFileClosed() {
+        Strip s = new Strip(3, 10, false) {
+            @Override
+            public void mips(boolean wanted) {
+                throw new LinkageError("no registration for the downcall");
+            }
+        };
+        Motion motion = new Motion(new Stamp(Path.of("strip.gif"), 1, 1), 3, 30, 0);
+        Player p = Player.forTest(Player.feed(W, H, new byte[W * H * 4]), motion, () -> now, (m, side) -> s);
+        assertFalse(p.open());
+        assertNotNull(p.failure());
+        assertTrue(s.closed);
+    }
+
     @Test
     void aFileThatWillNotOpenSaysWhy() {
         Motion motion = new Motion(new Stamp(Path.of("gone.gif"), 1, 1), 3, 30, 0);

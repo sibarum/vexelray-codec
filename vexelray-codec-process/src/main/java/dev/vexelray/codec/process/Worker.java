@@ -61,6 +61,7 @@ public final class Worker implements AutoCloseable {
         }
         Channel c = new Channel(purpose, p.getInputStream(), p.getOutputStream(), p.toHandle(), handlers);
         Worker w = new Worker(p, c, purpose);
+        c.expectPreamble();
         c.start();
         try {
             w.shakeHands();
