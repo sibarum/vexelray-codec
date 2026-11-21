@@ -45,7 +45,7 @@ final class WorkerCommand {
             if (!Files.isRegularFile(exe)) {
                 throw new WorkerUnavailable("the decoder worker " + exe + " (-D" + PROPERTY + ") is not there");
             }
-            return List.of(exe.toString());
+            return executable(exe);
         }
         if ("runtime".equals(System.getProperty("org.graalvm.nativeimage.imagecode"))) {
             Path self = ProcessHandle.current().info().command().map(Path::of).orElse(null);
@@ -59,7 +59,7 @@ final class WorkerCommand {
                 throw new WorkerUnavailable("the decoder worker is missing: " + exe
                         + " (it is installed beside the application; reinstall it)");
             }
-            return List.of(exe.toString());
+            return executable(exe);
         }
         return jvm();
     }
@@ -78,12 +78,7 @@ final class WorkerCommand {
         c.add("-Xlog:disable");
         c.add("-Xlog:all=warning:stderr");
         c.add("-XX:ErrorFile=" + Path.of(System.getProperty("java.io.tmpdir"), NAME + "-hs_err_pid%p.log"));
-        for (Map.Entry<Object, Object> e : System.getProperties().entrySet()) {
-            String k = String.valueOf(e.getKey());
-            if (!k.equals(PROPERTY) && !k.equals(JVM_ARGS) && PASSED_ON.stream().anyMatch(k::startsWith)) {
-                c.add("-D" + k + "=" + e.getValue());
-            }
-        }
+        c.addAll(passedOn());
         String more = System.getProperty(JVM_ARGS, "").strip();
         if (!more.isEmpty()) {
             c.addAll(List.of(more.split("[ \\t]+")));
@@ -91,6 +86,29 @@ final class WorkerCommand {
         c.add("-cp");
         c.add(System.getProperty("java.class.path"));
         c.add(WorkerMain.class.getName());
+        return c;
+    }
+
+    /**
+     * The system properties a decoder reads, as this process has them, as {@code -Dkey=value} arguments: a JVM takes
+     * them before its main class, and a native image parses them from its command line as well.
+     */
+    private static List<String> passedOn() {
+        List<String> c = new ArrayList<>();
+        for (Map.Entry<Object, Object> e : System.getProperties().entrySet()) {
+            String k = String.valueOf(e.getKey());
+            if (!k.equals(PROPERTY) && !k.equals(JVM_ARGS) && PASSED_ON.stream().anyMatch(k::startsWith)) {
+                c.add("-D" + k + "=" + e.getValue());
+            }
+        }
+        return c;
+    }
+
+    /** An executable, with the properties passed on. */
+    private static List<String> executable(Path exe) {
+        List<String> c = new ArrayList<>();
+        c.add(exe.toString());
+        c.addAll(passedOn());
         return c;
     }
 }

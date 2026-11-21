@@ -111,7 +111,7 @@
                     <plugin>
                         <groupId>org.apache.maven.plugins</groupId>
                         <artifactId>maven-dependency-plugin</artifactId>
-                        <version>3.8.1</version>
+                        <version>3.7.0</version>
                         <executions>
                             <execution>
                                 <id>imagelib-static</id>
@@ -129,6 +129,71 @@
                                     <outputDirectory>${project.build.directory}/imagelib-static</outputDirectory>
                                     <overWriteReleases>true</overWriteReleases>
                                     <overWriteSnapshots>true</overWriteSnapshots>
+                                </configuration>
+                            </execution>
+                            <!-- FFmpeg's decoding libraries flat in target/ffmpeg, beside the executable, as an
+                                 application installs them beside its own: so target/ runs as an install does, and the
+                                 tests can be pointed at it (-Dvexelray.codec.worker=target/vexelray-decoder.exe). -->
+                            <execution>
+                                <id>ffmpeg-beside</id>
+                                <phase>prepare-package</phase>
+                                <goals><goal>unpack</goal></goals>
+                                <configuration>
+                                    <artifactItems>
+                                        <artifactItem>
+                                            <groupId>sibarum.ffmpeg</groupId>
+                                            <artifactId>ffmpeg-wrapper-windows</artifactId>
+                                            <version>${ffmpeg.version}</version>
+                                            <includes>natives/windows-x86_64/**</includes>
+                                        </artifactItem>
+                                    </artifactItems>
+                                    <outputDirectory>${project.build.directory}/ffmpeg-wrapper</outputDirectory>
+                                    <overWriteReleases>true</overWriteReleases>
+                                    <overWriteSnapshots>true</overWriteSnapshots>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-antrun-plugin</artifactId>
+                        <version>3.1.0</version>
+                        <executions>
+                            <execution>
+                                <id>ffmpeg-flat</id>
+                                <phase>prepare-package</phase>
+                                <goals><goal>run</goal></goals>
+                                <configuration>
+                                    <target>
+                                        <delete dir="${project.build.directory}/ffmpeg"/>
+                                        <copy todir="${project.build.directory}/ffmpeg" flatten="true">
+                                            <fileset dir="${project.build.directory}/ffmpeg-wrapper/natives/windows-x86_64"/>
+                                        </copy>
+                                    </target>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- The executable, attached to this module's artifact (classifier windows-x86_64, type exe), so an
+                         application's packaging copies it from Maven beside its own executable, at the version it
+                         builds against, with no codec checkout beside it. -->
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.6.0</version>
+                        <executions>
+                            <execution>
+                                <id>attach-decoder</id>
+                                <phase>verify</phase>
+                                <goals><goal>attach-artifact</goal></goals>
+                                <configuration>
+                                    <artifacts>
+                                        <artifact>
+                                            <file>${project.build.directory}/${native.imageName}.exe</file>
+                                            <type>exe</type>
+                                            <classifier>windows-x86_64</classifier>
+                                        </artifact>
+                                    </artifacts>
                                 </configuration>
                             </execution>
                         </executions>

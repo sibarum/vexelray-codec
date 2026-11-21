@@ -1,7 +1,7 @@
 # The decoder worker: native decoding in a process of its own
 
-Status: **steps 1 to 3 built 2026-11-21** (shared memory for feeds; the worker and every one-off decode; playback in
-a worker per video). Packaging (step 4) below. The design is Rasterware's FN-47 (`Pix/docs/framework-notes.md`,
+Status: **built 2026-11-21, steps 1 to 4** (shared memory for feeds; the worker and every one-off decode; playback in
+a worker per video; the worker as a native executable, packaged). Windows; Linux and macOS as "Not yet" says. The design is Rasterware's FN-47 (`Pix/docs/framework-notes.md`,
 "Where the boundary sits"); this says what was built, the decisions taken in the building, and what is not yet seen.
 
 ## Why
@@ -103,6 +103,19 @@ copy.
   1 ms as a window does.
 - **`vexelray.codec.worker.jvmArgs`** gives a JVM worker more options (a profiler), not passed on as a property.
 
+## Packaging (step 4)
+
+- **`vexelray-codec-worker -Pnative`** builds `target/vexelray-decoder.exe`: `WorkerMain` with every codec module, a
+  GUI-subsystem program (so an application with no console starting it opens no console window; its pipes are still
+  its standard input and output), imagelib linked in as Rasterware links it. It lays `target/` out as an install is
+  (`ffmpeg/` beside it), and `install` attaches the executable to the module's artifact (type `exe`, classifier
+  `windows-x86_64`), so an application copies it from Maven beside its own executable. MSVC's environment is needed
+  (vcvars64, or Rasterware's `native-build.cmd`).
+- **A native worker is given the decoders' system properties** on its command line (`-Dvexelray.sound=...`), which a
+  native image parses as a JVM would.
+- **An application ships it beside its executable**, `installer.json` naming it as one more native binary
+  (`{ "name": "vexelray-decoder", "source": ".../vexelray-decoder.exe" }`); vexelray-installer needs no change for it.
+  Rasterware's own packaging change is its owner's (FN-47); what it needs is written down for them.
 ## Decided in the building: the worker
 
 - **The worker's code is the codec's, so its executable is built here**, in `vexelray-codec-worker`, not in
@@ -112,8 +125,8 @@ copy.
   there ffmpeg-wrapper's loader finds `ffmpeg/` beside it exactly as the application's would, and imagelib is linked in
   as Rasterware links it, so no loader changes. An application's packaging copies it there (step 4).
 - **On a JVM the worker is a JVM** on the application's own class path (`WorkerCommand`): tests, `mvn exec` and an IDE
-  run need no executable. It starts in about half a second rather than tens of milliseconds, and extracts the natives
-  again; an application ships the native image. Its crash reports go to the temporary folder, with no core dump.
+  run need no executable. It starts and shakes hands in about 130 ms (the native image: 17 ms, median of 15), and
+  extracts the natives again; an application ships the native image. Its crash reports go to the temporary folder, with no core dump.
 - **A worker never outlives its application**: it ends when its standard input does.
 
 ## Witnesses
@@ -137,6 +150,12 @@ copy.
 - The codec's whole reactor passes with every decode and every playback in JVM workers (process 7, image 94, video 48,
   audio 16, worker 3, and the rest), `PlayerTest`'s 19 among them, in-process as before; `SoundPlayerTest` plays a
   video with its sound in a worker, compression and meter included.
+- **The native executable, against every suite**: `vexelray-decoder.exe` (46 MB) named by `-Dvexelray.codec.worker`,
+  the codec's image (94), video (48), audio (16) and worker (3) suites pass with every decode and playback in it, the
+  GPU playback witness and FN-46's loop included. It starts and answers its handshake in 17 ms (median of 15; slowest
+  34). Building it found two of ffwrap's downcall shapes missing from ffmpeg-wrapper's native-image metadata
+  (`ffw_stage_into`, `ffw_kept_place`), which Rasterware's image had by another library's registration of the same
+  shapes; ffmpeg-wrapper now registers them itself.
 - **The profile** (as device-feed.md step 3 took its own): the codec's video-player demo, a background run driven by
   ottermate, a 1920 x 1080 30 fps AV1 WebM of 30 s (SVT-AV1, a moving pattern), JFR (`settings=profile`) in the
   application and in each worker JVM (`vexelray.codec.worker.jvmArgs`), dumped at 0:27, against the same demo with the
@@ -160,8 +179,8 @@ copy.
   `Player`'s shape, so `Playback`'s pattern fits, but it is not built.
 - **A video's feed in a window on a device that imports no host memory** (MoltenVK, if it does not) is written
   across the pipe (`HAND_OVER_COPY`): one copy per frame there. Not seen; this laptop's device imports it.
-- **A playback's worker starts in tens of milliseconds as a native image** (FN-47), not measured: on a JVM it is
-  about half a second, behind the poster already on screen.
 - **A request that hangs** (a decoder in an endless loop) is waited on for ever: there is no timeout.
 - **Linux**: the worker runs (pipes and a JVM), but sections are not handed to it, so large bytes cross the pipe and a
-  feed cannot be lent to it (vexelray-os-api `Section`). Not run there. **macOS**: no sections; not run.
+  feed cannot be lent to it (vexelray-os-api `Section`). Not run there. Its native executable is not built there
+  (the `native` profile links with MSVC and imagelib's `.lib`); a Linux profile would link `libimagelib.a` as
+  Rasterware's Linux image does. **macOS**: no sections; not run.
