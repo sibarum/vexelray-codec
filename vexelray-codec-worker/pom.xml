@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>dev.vexelray.codec</groupId>
+        <artifactId>vexelray-codec</artifactId>
+        <version>0.2.1-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>vexelray-codec-worker</artifactId>
+    <packaging>jar</packaging>
+
+    <name>vexelray-codec-worker</name>
+    <description>
+        The decoder worker as an executable: vexelray-codec-process's WorkerMain with every codec module on its class
+        path, built as a native image, vexelray-decoder(.exe), that an application ships beside its own executable.
+        And the tests that witness it: a decoder that crashes costs one file, and the application goes on.
+    </description>
+
+    <!--
+      What the worker does is what the codec modules on its class path register (WorkerOps, by ServiceLoader), so this
+      module has no code of its own: it puts them together and builds the executable.
+
+        mvn install                                            the jar, and the witnesses run against a JVM worker
+        native-build.cmd -Pnative package -DskipTests          target/vexelray-decoder.exe
+          (Rasterware's native-build.cmd, run in this folder: native-image links with MSVC, which needs vcvars64)
+
+      An application's packaging copies vexelray-decoder.exe beside its own executable. There it finds the ffmpeg folder
+      the application ships, as the application would have (ffmpeg-wrapper's NativeLibraries, beside the executable),
+      and imagelib, linked in. A JVM application starts the worker as a JVM on its own class path instead
+      (WorkerCommand), so a test or an IDE run needs none of this.
+    -->
+    <properties>
+        <native.imageName>vexelray-decoder</native.imageName>
+        <imagelib.static.dir>${project.build.directory}/imagelib-static/windows-x86_64</imagelib.static.dir>
+    </properties>
+
+    <dependencies>
+        <dependency>
+            <groupId>dev.vexelray.codec</groupId>
+            <artifactId>vexelray-codec-process</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.vexelray.codec</groupId>
+            <artifactId>vexelray-codec-image</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.vexelray.codec</groupId>
+            <artifactId>vexelray-codec-video</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>dev.vexelray.codec</groupId>
+            <artifactId>vexelray-codec-audio</artifactId>
+        </dependency>
+        <!-- The witnesses write the AV1 video FN-46 read, as Rasterware wrote it. -->
+        <dependency>
+            <groupId>dev.vexelray.codec</groupId>
+            <artifactId>vexelray-codec-record</artifactId>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <profiles>
+        <!-- Sections (shared memory) on Windows, for the worker's own end of a feed. -->
+        <profile>
+            <id>windows</id>
+            <activation>
+                <os>
+                    <family>windows</family>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>dev.vexelray</groupId>
+                    <artifactId>vexelray-os-windows</artifactId>
+                    <version>${vexelray.version}</version>
+                    <scope>runtime</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+        <profile>
+            <id>linux</id>
+            <activation>
+                <os>
+                    <family>unix</family>
+                    <name>linux</name>
+                </os>
+            </activation>
+            <dependencies>
+                <dependency>
+                    <groupId>dev.vexelray</groupId>
+                    <artifactId>vexelray-os-linux</artifactId>
+                    <version>${vexelray.version}</version>
+                    <scope>runtime</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+        <!--
+          The executable, Windows. Linked as a GUI-subsystem program, so an application with no console starting it opens
+          no console window; its standard input and output are the pipes the application gives it all the same. imagelib
+          is linked in as Rasterware links it (its static library, unpacked from Maven by imagelib-static), since the
+          image carries no DLL for it. Not built on Linux or macOS yet.
+        -->
+        <profile>
+            <id>native</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-dependency-plugin</artifactId>
+                        <version>3.8.1</version>
+                        <executions>
+                            <execution>
+                                <id>imagelib-static</id>
+                                <phase>prepare-package</phase>
+                                <goals><goal>unpack</goal></goals>
+                                <configuration>
+                                    <artifactItems>
+                                        <artifactItem>
+                                            <groupId>sibarum.imagelib</groupId>
+                                            <artifactId>imagelib-wrapper-windows</artifactId>
+                                            <version>${imagelib.version}</version>
+                                            <classifier>static</classifier>
+                                        </artifactItem>
+                                    </artifactItems>
+                                    <outputDirectory>${project.build.directory}/imagelib-static</outputDirectory>
+                                    <overWriteReleases>true</overWriteReleases>
+                                    <overWriteSnapshots>true</overWriteSnapshots>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.graalvm.buildtools</groupId>
+                        <artifactId>native-maven-plugin</artifactId>
+                        <version>0.10.6</version>
+                        <extensions>true</extensions>
+                        <executions>
+                            <execution>
+                                <id>build-native</id>
+                                <goals><goal>compile-no-fork</goal></goals>
+                                <phase>package</phase>
+                            </execution>
+                        </executions>
+                        <configuration>
+                            <imageName>${native.imageName}</imageName>
+                            <mainClass>dev.vexelray.codec.process.WorkerMain</mainClass>
+                            <buildArgs>
+                                <buildArg>--no-fallback</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/SUBSYSTEM:WINDOWS</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/ENTRY:mainCRTStartup</buildArg>
+                                <!-- imagelib linked in, its exports kept, as Rasterware's pix-gui links it. -->
+                                <buildArg>-H:NativeLinkerOption=${imagelib.static.dir}/imagelib.lib</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_close</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_count</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_delay_ms</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_height</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_loops</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_next</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_open</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_pixels</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_rewind</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_anim_width</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_count</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_decode</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_delay_ms</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_free</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_height</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_last_error</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_pixels</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_probe</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_render_svg</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_svg_size</buildArg>
+                                <buildArg>-H:NativeLinkerOption=/EXPORT:img_width</buildArg>
+                                <buildArg>-H:NativeLinkerOption=kernel32.lib</buildArg>
+                                <buildArg>-H:NativeLinkerOption=ntdll.lib</buildArg>
+                                <buildArg>-H:NativeLinkerOption=userenv.lib</buildArg>
+                                <buildArg>-H:NativeLinkerOption=ws2_32.lib</buildArg>
+                                <buildArg>-H:NativeLinkerOption=dbghelp.lib</buildArg>
+                            </buildArgs>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+</project>

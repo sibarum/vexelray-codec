@@ -76,6 +76,11 @@ public final class Videos {
 
     /** FFmpeg's version, or why there is none: for an about box or a log line. */
     public static String decoder() {
+        return dev.vexelray.codec.process.OneOffs.call(VideoOps.DECODER, null, why -> "no video decoder");
+    }
+
+    /** {@link #decoder}, asked of the decoder worker. */
+    static String decoderHere() {
         try {
             return "FFmpeg " + Ffmpeg.version();
         } catch (RuntimeException | LinkageError e) {
@@ -91,6 +96,12 @@ public final class Videos {
      * {@code @Job}.
      */
     public static Probed probe(Path path, int side) {
+        return dev.vexelray.codec.process.OneOffs.call(VideoOps.PROBE, new VideoOps.Poster(path, side, false),
+                why -> new Probed(path, java.util.Optional.empty(), why));
+    }
+
+    /** {@link #probe}, in the decoder worker, where FFmpeg runs (Rasterware's FN-47). */
+    static Probed probeHere(Path path, int side) {
         Opened o = open(path, side);
         if (!o.video()) {
             return new Probed(path, java.util.Optional.empty(), o.identity());
@@ -242,6 +253,16 @@ public final class Videos {
      * that does not say how long it is or how fast it plays ({@link Footage#plays}) is a poster either way.
      */
     public static Decoded poster(Path path, int side, boolean plays) {
+        return dev.vexelray.codec.process.OneOffs.call(VideoOps.POSTER, new VideoOps.Poster(path, side, plays),
+                why -> Decoded.none(path, why));
+    }
+
+    /**
+     * {@link #poster(Path, int, boolean)}, in the decoder worker: FFmpeg's decoders run there, so one that corrupts its
+     * heap (Rasterware's FN-46, an AV1 poster read again and again) ends the worker, and this file alone is answered as
+     * one the decoder crashed on.
+     */
+    static Decoded posterHere(Path path, int side, boolean plays) {
         Opened opened = open(path, side);
         if (!opened.video()) {
             return Decoded.none(path, opened.identity());
@@ -319,6 +340,18 @@ public final class Videos {
      * none of any length, is a reason like any other.
      */
     public static Decoded slides(Path path, int count, int side, int millis, BiConsumer<String, Picture> first) {
+        // Said once however often the worker says it: a slideshow asked again of a fresh worker starts again.
+        java.util.concurrent.atomic.AtomicBoolean said = new java.util.concurrent.atomic.AtomicBoolean();
+        return dev.vexelray.codec.process.OneOffs.<VideoOps.Slides, VideoOps.First, Decoded>call(VideoOps.SLIDES,
+                new VideoOps.Slides(path, count, side, millis), f -> {
+                    if (said.compareAndSet(false, true)) {
+                        first.accept(f.identity(), f.picture());
+                    }
+                }, why -> Decoded.none(path, why));
+    }
+
+    /** {@link #slides(Path, int, int, int, BiConsumer)}, in the decoder worker. */
+    static Decoded slidesHere(Path path, int count, int side, int millis, BiConsumer<String, Picture> first) {
         if (count < 1 || millis < 1) {
             return Decoded.none(path, "no slides asked for");
         }

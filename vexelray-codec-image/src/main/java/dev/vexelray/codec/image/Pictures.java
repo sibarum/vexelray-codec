@@ -119,6 +119,13 @@ public final class Pictures {
                 return Decoded.none(path, Reasons.unreadable(e));
             }
         }
+        // Everything after is native code, so it runs in the decoder worker (Rasterware's FN-47).
+        return dev.vexelray.codec.process.OneOffs.call(PictureOps.FILE, new PictureOps.File(path, sample, size, sides),
+                why -> Decoded.none(path, why));
+    }
+
+    /** {@link #decode(Path, byte[], long, int...)} past the drawing it may be: the decoder worker's. */
+    static Decoded decodeHere(Path path, byte[] sample, long size, int[] sides) {
         Imagelib.Kind kind = probe(sample);
         if (kind == null) {
             return Decoded.none(path, "the image decoder is unavailable");
@@ -155,6 +162,12 @@ public final class Pictures {
                 return Decoded.none(name, Reasons.unreadable(e));
             }
         }
+        return dev.vexelray.codec.process.OneOffs.call(PictureOps.BYTES, new PictureOps.Bytes(name, bytes, sides),
+                why -> Decoded.none(name, why));
+    }
+
+    /** {@link #of(String, byte[], int...)} past the drawing it may be: the decoder worker's. */
+    static Decoded ofHere(String name, byte[] bytes, int[] sides) {
         Imagelib.Kind kind = probe(bytes);
         if (kind == null) {
             return Decoded.none(name, "the image decoder is unavailable");

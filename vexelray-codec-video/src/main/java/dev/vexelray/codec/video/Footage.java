@@ -88,6 +88,13 @@ public final class Footage implements Playable {
         }
     };
 
+    /** What {@link #SOURCE} is called where a motion crosses between the application and the decoder worker. */
+    public static final String NAME = "footage";
+
+    static {
+        dev.vexelray.codec.image.PictureWire.name(NAME, SOURCE);
+    }
+
     private static final Log LOG = Log.of("codec.video");
 
     private final Clip clip;

@@ -30,6 +30,11 @@
       them per platform under natives/<os>-<arch>/ and loads the ones for the host. Nothing here names an OS.
     -->
     <dependencies>
+        <!-- Every native decode runs in the decoder worker (Rasterware's FN-47): its protocol and the application's end. -->
+        <dependency>
+            <groupId>dev.vexelray.codec</groupId>
+            <artifactId>vexelray-codec-process</artifactId>
+        </dependency>
         <dependency>
             <groupId>sibarum.ffmpeg</groupId>
             <artifactId>ffmpeg-wrapper</artifactId>

@@ -123,6 +123,11 @@ public final class Sounds {
      * whatever {@link #OUTPUT} says. Blocking: run it in a {@code @Job}.
      */
     public static Sounded probe(Path path) {
+        return dev.vexelray.codec.process.OneOffs.call(SoundOps.PROBE, path, why -> Sounded.none(path, why));
+    }
+
+    /** {@link #probe}, in the decoder worker, where FFmpeg runs (Rasterware's FN-47). */
+    static Sounded probeHere(Path path) {
         try {
             if (Files.isDirectory(path)) {
                 return Sounded.none(path, "a folder");
@@ -146,6 +151,11 @@ public final class Sounds {
 
     /** The decoder, for a log line or an about box. */
     public static String decoder() {
+        return dev.vexelray.codec.process.OneOffs.call(SoundOps.DECODER, null, why -> "no sound decoder");
+    }
+
+    /** {@link #decoder}, asked of the decoder worker. */
+    static String decoderHere() {
         try {
             return "FFmpeg " + Ffmpeg.version();
         } catch (RuntimeException | LinkageError e) {

@@ -30,6 +30,9 @@ vexelray-codec-mesh      meshes, in plain Java: OBJ, PLY (ASCII and binary), STL
                          into one Mesh. Geometry only: no GUI type yet.
 vexelray-codec-asset     the stack's own asset file, .vxa: meshes, point clouds, volumes, 2D and 3D textures,
                          distance fields, compiled shadelet compositions and looks, in one intrabuf payload.
+vexelray-codec-process   decoding in a process of its own: every native decode the codecs above do runs in a decoder
+                         worker, so a decoder that crashes costs one file, not the application (docs/decoder-worker.md).
+vexelray-codec-worker    the worker as an executable, vexelray-decoder: a native image an application ships beside its own.
 ```
 
 ### vexelray-codec-image

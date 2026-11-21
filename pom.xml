@@ -15,8 +15,11 @@
         decoding. An optional component. Applications and demos depend on it; nothing in the framework or the
         GUI stack does, so a binary that shows no pictures links no decoder.
     </description>
-
     <modules>
+        <!-- Decoding in a process of its own (Rasterware's FN-47): the decoder worker's protocol, the application's end of it
+             and the worker's main. Every native decode the codecs below do runs there, so a decoder that crashes costs
+             one file, not the application. -->
+        <module>vexelray-codec-process</module>
         <!-- Pictures: any file imagelib-wrapper decodes (PNG, JPEG, GIF, WebP, SVG and the rest, animated where
              the file is), packed into one sheet per picture, uploaded once, and shown on a node. No platform
              code of its own: the decoder's natives are imagelib-wrapper's, which bundles them per platform. -->
@@ -42,6 +45,9 @@
              shadelet compositions and looks, in one intrabuf payload whose schema only ever grows (FULL), so a reader
              of any version opens a file of any other and skips what it does not know. -->
         <module>vexelray-codec-asset</module>
+        <!-- The decoder worker as an executable, vexelray-decoder: every codec above in one native image, which an
+             application ships beside its own; and the witnesses that a decoder that crashes costs one file. -->
+        <module>vexelray-codec-worker</module>
     </modules>
 
     <!--
@@ -74,6 +80,11 @@
     <dependencyManagement>
         <dependencies>
             <!-- Reactor-internal modules: children and applications reference these without a version. -->
+            <dependency>
+                <groupId>dev.vexelray.codec</groupId>
+                <artifactId>vexelray-codec-process</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <dependency>
                 <groupId>dev.vexelray.codec</groupId>
                 <artifactId>vexelray-codec-image</artifactId>

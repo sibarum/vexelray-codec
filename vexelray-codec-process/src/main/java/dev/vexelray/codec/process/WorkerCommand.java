@@ -1,0 +1,83 @@
+package dev.vexelray.codec.process;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+
+/**
+ * How a decoder worker is started, decided once per process:
+ *
+ * <ol>
+ *   <li>{@code -Dvexelray.codec.worker=<executable>}, when set: that executable, whatever this process is.</li>
+ *   <li>In a native image: {@value #NAME} beside this executable, with this executable's extension (so
+ *       {@code vexelray-decoder.exe} beside {@code pix.exe}). There it finds the {@code ffmpeg} folder and every other
+ *       native library as the application does. Missing, it is named in the error, and nothing plays: there is no
+ *       decoding in the application's own process to fall back on (Rasterware's FN-47, 4).</li>
+ *   <li>On a JVM (a test, {@code mvn exec}, an IDE): this JVM's {@code java}, on this JVM's class path, running
+ *       {@link WorkerMain}, with the system properties a decoder reads passed on. Slower to start (a JVM, then the
+ *       natives extracted again), and only for a JVM: an application ships the native image.</li>
+ * </ol>
+ */
+final class WorkerCommand {
+
+    /** The property that names a worker executable outright. */
+    static final String PROPERTY = "vexelray.codec.worker";
+    /** The worker's executable's name, without an extension. */
+    static final String NAME = "vexelray-decoder";
+    /** System properties a worker on a JVM is given as this process has them: what decoders and probes read. */
+    private static final List<String> PASSED_ON = List.of("vexelray.", "ffmpeg.", "imagelib.", "probe.", "sibarum.");
+
+    private WorkerCommand() {
+    }
+
+    /** The command line that starts a worker, or {@link WorkerUnavailable} saying what is missing. */
+    static List<String> resolve() {
+        String named = System.getProperty(PROPERTY);
+        if (named != null && !named.isBlank()) {
+            Path exe = Path.of(named);
+            if (!Files.isRegularFile(exe)) {
+                throw new WorkerUnavailable("the decoder worker " + exe + " (-D" + PROPERTY + ") is not there");
+            }
+            return List.of(exe.toString());
+        }
+        if ("runtime".equals(System.getProperty("org.graalvm.nativeimage.imagecode"))) {
+            Path self = ProcessHandle.current().info().command().map(Path::of).orElse(null);
+            if (self == null || self.getParent() == null) {
+                throw new WorkerUnavailable("cannot tell where this executable is, to find " + NAME + " beside it");
+            }
+            String own = self.getFileName().toString();
+            int dot = own.lastIndexOf('.');
+            Path exe = self.getParent().resolve(NAME + (dot > 0 ? own.substring(dot) : ""));
+            if (!Files.isRegularFile(exe)) {
+                throw new WorkerUnavailable("the decoder worker is missing: " + exe
+                        + " (it is installed beside the application; reinstall it)");
+            }
+            return List.of(exe.toString());
+        }
+        return jvm();
+    }
+
+    /** This JVM's {@code java} running {@link WorkerMain} on this JVM's class path. */
+    private static List<String> jvm() {
+        List<String> c = new ArrayList<>();
+        c.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+        c.add("--enable-native-access=ALL-UNNAMED");
+        c.add("-Xshare:auto");
+        // A worker that dies in native code is expected: its crash report goes with the temporary files, and no core.
+        c.add("-XX:-CreateCoredumpOnCrash");
+        c.add("-XX:+DisplayVMOutputToStderr");
+        c.add("-XX:ErrorFile=" + Path.of(System.getProperty("java.io.tmpdir"), NAME + "-hs_err_pid%p.log"));
+        for (Map.Entry<Object, Object> e : System.getProperties().entrySet()) {
+            String k = String.valueOf(e.getKey());
+            if (!k.equals(PROPERTY) && PASSED_ON.stream().anyMatch(k::startsWith)) {
+                c.add("-D" + k + "=" + e.getValue());
+            }
+        }
+        c.add("-cp");
+        c.add(System.getProperty("java.class.path"));
+        c.add(WorkerMain.class.getName());
+        return c;
+    }
+}
