@@ -734,7 +734,10 @@ final class Playing implements AutoCloseable {
             }
             return;
         }
-        if (l != null) {
+        if (l != null && l.onGpu()) {
+            // In the decoder's image on the GPU, where it is shown from: by reference, and the value its decode reaches.
+            feed.handOver(slot, stamp, l.token(), l.image(), l.value());
+        } else if (l != null) {
             feed.handOver(slot, stamp, l.token(), l.chunk(), l.offsets(), l.strides());
         } else {
             feed.handOver(slot, stamp);

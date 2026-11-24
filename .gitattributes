@@ -3,3 +3,9 @@
 
 # Asset files are binary whatever their bytes look like: a line ending rewritten is a file corrupted.
 *.vxa binary
+
+# Video fixtures: binary whatever their bytes look like.
+*.mp4 binary
+*.mkv binary
+*.webm binary
+*.avi binary

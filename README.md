@@ -80,7 +80,10 @@ dev.vexelray.codec.image.gui    on vexelray-gui.
                                 heard as. No krono and no lock the GUI thread waits on: what replaced 0.1's Playback
                                 (step 5 of vexelray-gui's frame-contract.md). positionOf is a seek bar's place. It plays
                                 in a decoder worker of its own, writing into the feed's shared memory, so a decoder that
-                                crashes costs that video (docs/decoder-worker.md).
+                                crashes costs that video (docs/decoder-worker.md). H.264, HEVC, AV1 and VP9 are decoded
+                                by the GPU where it can, each frame shown from the decoder's own image with no copy, the
+                                CPU taking over whenever it cannot; Player.gpuDecoding(false) is "decode on the CPU
+                                only", for every video opened after it.
   ImageStarter                  for a framework application: Textures, built with the tree.
 ```
 

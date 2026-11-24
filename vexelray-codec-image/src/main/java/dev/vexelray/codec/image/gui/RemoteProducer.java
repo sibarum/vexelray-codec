@@ -160,6 +160,29 @@ final class RemoteProducer implements Producer {
                     }
                 }
             }
+
+            /** The GPU the application named, if any: it offered its own only where its device imports images. */
+            @Override
+            public byte[] gpu() {
+                return open.gpu();
+            }
+
+            @Override
+            public void stageImages() {
+                channel.call(PlayerWire.STAGE_IMAGES, null);
+                staged = true;
+                lent = true;
+            }
+
+            @Override
+            public String importImage(long key, dev.vexelray.codec.image.DecoderImage image) {
+                return channel.call(PlayerWire.IMPORT_IMAGE, new PlayerWire.Import(key, image));
+            }
+
+            @Override
+            public void forgetImages(long below) {
+                channel.tell(PlayerWire.FORGET_IMAGES, below);
+            }
         };
     }
 
@@ -211,6 +234,12 @@ final class RemoteProducer implements Producer {
     public void handOver(int slot, long stamp, long token, int chunk, long[] offsets, int[] strides) {
         handed[slot] = stamp;
         channel.tell(PlayerWire.HAND_OVER_LENT, new PlayerWire.Lent(slot, stamp, token, chunk, offsets, strides));
+    }
+
+    @Override
+    public void handOver(int slot, long stamp, long token, long image, long value) {
+        handed[slot] = stamp;
+        channel.tell(PlayerWire.HAND_OVER_IMAGE, new long[] {slot, stamp, token, image, value});
     }
 
     @Override

@@ -47,6 +47,9 @@ interface Producer {
 
     void handOver(int slot, long stamp, long token, int chunk, long[] offsets, int[] strides);
 
+    /** A slot handed over whose frame is in a decoder's image on the GPU, imported as {@code image}, at {@code value}. */
+    void handOver(int slot, long stamp, long token, long image, long value);
+
     void time(long monoNanos, long stamp, boolean running);
 
     void stale(long stamp);
@@ -131,6 +134,33 @@ interface Producer {
                     public void letGo(LongConsumer release) {
                         feed.letGo(release);
                     }
+
+                    @Override
+                    public byte[] gpu() {
+                        return Player.gpuDecoding() && feed.importsImages() ? feed.deviceUuids() : null;
+                    }
+
+                    @Override
+                    public void stageImages() {
+                        feed.stageImages();
+                    }
+
+                    @Override
+                    public String importImage(long key, dev.vexelray.codec.image.DecoderImage image) {
+                        // The decoder is in this process: its handles are taken from it as from any other.
+                        try {
+                            feed.importImage(key, image.take());
+                            return null;
+                        } catch (IllegalArgumentException | IllegalStateException
+                                 | dev.supirvast.ffi.NativeException e) {
+                            return e.getMessage();
+                        }
+                    }
+
+                    @Override
+                    public void forgetImages(long below) {
+                        feed.forgetImages(below);
+                    }
                 };
             }
 
@@ -162,6 +192,11 @@ interface Producer {
             @Override
             public void handOver(int slot, long stamp, long token, int chunk, long[] offsets, int[] strides) {
                 feed.handOver(slot, stamp, token, chunk, offsets, strides);
+            }
+
+            @Override
+            public void handOver(int slot, long stamp, long token, long image, long value) {
+                feed.handOver(slot, stamp, token, image, value);
             }
 
             @Override

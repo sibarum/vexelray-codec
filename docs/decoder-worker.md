@@ -3,6 +3,8 @@
 Status: **built 2026-11-21, steps 1 to 4** (shared memory for feeds; the worker and every one-off decode; playback in
 a worker per video; the worker as a native executable, packaged). Windows; Linux and macOS as "Not yet" says. The design is Rasterware's FN-47 (`Pix/docs/framework-notes.md`,
 "Where the boundary sits"); this says what was built, the decisions taken in the building, and what is not yet seen.
+**Decoding on the GPU, built 2026-11-23** ([below](#decoding-on-the-gpu)): H.264, HEVC, AV1 and VP9 decoded by the
+GPU's own decoder in the worker, shown with no copy, the CPU taking over whenever it fails; Windows run, Linux written.
 
 ## Why
 
@@ -129,6 +131,97 @@ copy.
   extracts the natives again; an application ships the native image. Its crash reports go to the temporary folder, with no core dump.
 - **A worker never outlives its application**: it ends when its standard input does.
 
+## Decoding on the GPU
+
+The playback worker decodes H.264, HEVC, AV1 and VP9 on the GPU the application draws with, through Vulkan Video's
+fixed-function decoders (FFmpeg 8.1.3's Vulkan hwaccels, ffmpeg-wrapper's `Ffmpeg.openOnGpu`), and the application
+shows each frame from the decoder's own image: no copy on the CPU or on the GPU. Everything else, and anything the GPU
+will not or cannot decode, stays on the CPU as before, and the view never learns which ran. vexelray-gui's
+`docs/plans/device-feed.md`, open question 5, has the design and its decisions; this is the codec's part.
+
+**The application's choice.** `Player.gpuDecoding(false)` is "decode on the CPU only": every video opened after it is
+decoded on the CPU. `true` is the default. It is read when a video is opened (`Player.play`), so the next video follows
+a change and one playing goes on as it began; an application's preferences call it at any time, from any thread. Not a
+system property.
+
+**How a video comes to be decoded on the GPU.**
+
+1. `Playback` names the application's GPU in the playback's open message (`PlayerWire.Open.gpu`: the device's device
+   and driver UUIDs, `Feed.deviceUuids`), when the application allows it, the feed's device can import a decoder's
+   images (`Feed.importsImages`) and lend memory too, and this is the playback's first worker: one started after a
+   death decodes on the CPU, since the GPU's decoder may be what died.
+2. `Footage.decodeInto` starts the CPU at once, into lent memory as before, and opens the file again on the GPU on a
+   thread of its own (`Ffmpeg.openOnGpu`: a Vulkan device of the worker's own on the same GPU, most of a second). The
+   GPU's first frame is decoded there; only then is the feed staged for images (`Lender.stageImages`), and the decoder
+   moves to the GPU at its next frame, seeking it to where the CPU was. Frames kept in lent memory meanwhile go, and are
+   made again on the GPU when wanted; those already handed over are shown as they are.
+3. Each frame on the GPU is kept by reference (`Video.keep`); the first time its image's id is met, the image is
+   described (`Video.describe`: its creation, its one video profile, its memory and timeline semaphore as handles of the
+   worker's) and the application imports it (`PlayerWire.IMPORT_IMAGE`): `Playback` takes the handles out of the worker
+   itself (`dev.vexelray.os.Handles`) and the feed checks every number against its device before making anything. Then
+   the frame is handed over as the image's key and the value its decode signals (`HAND_OVER_IMAGE`). Keys are the
+   worker's, offset by `Playback` per worker, so a worker started after one died never meets an image of the one before.
+4. The token goes back through the feed's `reclaim` once no frame reads the image for the slot, as a lent block's does,
+   and the worker releases its reference; the decoder writes the image again only once nothing refers to it.
+
+**The CPU whenever the GPU fails, per video, said once in the log**:
+
+| What fails | Where | What the log says |
+| --- | --- | --- |
+| No GPU offered (CPU only, a device that cannot import, a worker after a death) | `Playback` | nothing: the CPU, as before |
+| No GPU with those UUIDs, no video queue, no sharing, no unified layouts | `Ffmpeg.openOnGpu` | `... is decoded on the CPU: the GPU's decoder will not: <why>` |
+| A codec not among the four (MPEG-4, VP8, ...) | `Ffmpeg.openOnGpu` | the same |
+| A profile or size its decoder does not take (4:4:4, ...) | the GPU's first frame | the same |
+| An image the application refuses | the first frame in it | `... goes on decoding on the CPU from <time>: ...` |
+| An error mid-stream | the frame it happens on | the same, from the frame it was at |
+
+### Decided in the building, decoding on the GPU
+
+- **Pictures in `GENERAL` throughout**, with `VK_KHR_unified_image_layouts` for video, because NVIDIA decodes into its
+  DPB only: a frame shown is still the decoder's reference, and nothing outside FFmpeg may change its layout. A GPU
+  without unified layouts for video decodes on the CPU. ffmpeg-wrapper's `vulkan-decode-export.patch` has the FFmpeg
+  side.
+- **The CPU first, the GPU from its first frame** (2 above): opening on the GPU costs most of a second, and a refusal at
+  the first frame then never reaches the feed. The feed is always lent memory as well, so the CPU can always take over
+  again; the GPU is tried only where the CPU's own layout is one the landing converts (`yuv420p`, `nv12`, and their
+  10-bit forms), so a 12-bit stream a GPU could decode is decoded on the CPU.
+- **A refused import is an answer, not a fault**: `Playback` ends a worker that says what the feed refuses, but an image
+  the device will not import is answered with the reason, and the worker decodes on the CPU.
+- **Where it was made to fail, for the witnesses**: `-Dvexelray.codec.gpu.fail=open|first|import|after:N` (passed on to
+  the worker as every `vexelray.` property is) makes `Footage` fail the GPU at that point. Nothing else reads it.
+
+### Witnesses, decoding on the GPU
+
+- `vexelray-codec-worker` `GpuDecodeWitnessTest`, on the laptop's RTX 5070 Ti (driver 616.87), every video played by
+  `Player.play` in a worker into a device feed with `VK_EXT_external_memory_host` and the import's extensions, each
+  frame landed as a window lands it (the image's semaphore waited for in the submission):
+  - **Each codec on the GPU, identical to the CPU**: 640 x 360 clips of H.264 (Main), HEVC (Main and Main 10), AV1
+    (Main) and VP9 (Profile 0) paused at 1 s, the slot shown landed from the decoder's image, compared with the same
+    frame played with `Player.gpuDecoding(false)`: mean absolute difference 0.000 for every 8-bit stream and 0.015
+    (of 255) for HEVC Main 10.
+  - **Every fallback**, H.264 made to fail as each is (`open`, `first`, `import`, `after:20`): no failure said, forty-five
+    frames on, the CPU's frames shown; `after:20` showing the GPU's frames and then the CPU's from where it was.
+  - **CPU only**: `Player.gpuDecoding(false)`, every frame the CPU's; turned back on, the next video opened is the GPU's.
+  - **What a GPU's decoder does not take**, against `Ffmpeg.openOnGpu` itself: an MPEG-4 Part 2 file is refused at the
+    open ("not decoded on the GPU"), a VP9 Profile 1 (4:4:4) file at its first frame ("the GPU's decoder does not take
+    vp9 Profile 1, yuv444p"), UUIDs no GPU has at the open ("no GPU here has the device and driver ...").
+- **Decoding alone** (`Ffmpeg.openOnGpu`, each frame kept and released, before the feed): 1080p H.264 1,478 fps, HEVC
+  Main 10 1,297, AV1 1,265; 720p VP9 1,658. Opening takes 0.7 to 1.6 s, nearly all of it Vulkan making the worker's
+  device.
+- **What it costs the CPU**: every frame of a 30 s 1080p clip decoded in one process, the process's CPU time per
+  frame. H.264: 0.12 ms on the GPU, 5.02 ms on the CPU; HEVC: 0.14 against 4.51; AV1: 0.16 against 4.91 (dav1d). So a
+  1080p video at 30 fps costs its worker about 0.004 cores to decode on the GPU, against 0.14 to 0.15 on the CPU.
+- **The application, with no frame copy**: the codec's video-player demo, a background run driven by ottermate, the
+  1080p H.264 clip, JFR (`settings=profile`, 25 s) in the application and in each worker JVM, with GPU decoding and with
+  `--cpu-only` (the demo's flag for `Player.gpuDecoding(false)`). The worker's log says the GPU took over 4 s in. Java
+  samples on a frame-copy path: none in either worker; in the application only ottermate's own screenshots
+  (`GuiWindow.capture`, a readback the script asked for), in both runs. The HEVC and AV1 clips play in the demo on the
+  GPU as well (the log, and a screenshot of the AV1 frame at 5.1 s). The demo showed only 6 to 9 frames a second in
+  every one of these runs, decoding on the GPU or the CPU alike, and so did the same demo built from the commits before
+  this work (git worktrees of vexelray, vexelray-gui and vexelray-codec, run on the same clips), where on 2026-11-21 it
+  showed 19 to 30: the window's loop draws about 3 frames in 10 iterations (ottermate's `meter`), which is not the
+  decoder's doing and is not from this work. Not looked into further here.
+
 ## Witnesses
 
 - `vexelray-codec-process` `WorkerTest`, against real worker processes: values and 3 MB of bytes cross whole both ways;
@@ -184,3 +277,17 @@ copy.
   feed cannot be lent to it (vexelray-os-api `Section`). Not run there. Its native executable is not built there
   (the `native` profile links with MSVC and imagelib's `.lib`); a Linux profile would link `libimagelib.a` as
   Rasterware's Linux image does. **macOS**: no sections; not run.
+- **Decoding on the GPU, not seen**:
+  - **Linux**: written, not run. FFmpeg's Vulkan build for Linux (`build-in-container.sh`) was never run, the shim's
+    opaque-fd export is compiled only there, and the application takes a worker's descriptors with `pidfd_getfd`
+    (vexelray-os-linux, Linux 5.6 and the default ptrace scope), which has not run. And the GPU path needs the feed lent
+    to the worker as well, for the CPU to take over in, which on Linux waits on sections being handed on (above): until
+    then the GPU path cannot run there, whatever the GPU.
+  - **Other GPUs**: only this laptop's NVIDIA RTX 5070 Ti. A GPU without unified image layouts for video, or a device
+    with no video queue (llvmpipe, lavapipe), is refused at the open by the shim's own checks, which the witnesses
+    exercise only by the made-to-fail open; none was run.
+  - **The validation layer**: not run (no Vulkan SDK on this laptop), on the import, the landing or the worker's device.
+  - **A real refusal at the first frame through a player** (a profile the GPU's decoder does not take, in a layout the
+    landing converts, such as H.264 High 10 on NVIDIA): no such clip could be encoded here, so it is witnessed by the
+    made-to-fail first frame through the player, and by a VP9 4:4:4 refusal against `Ffmpeg.openOnGpu` itself.
+  - **Posters, slides and thumbnails** stay on the CPU (one-off decodes): only playback decodes on the GPU.

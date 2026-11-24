@@ -77,9 +77,22 @@ final class Playback {
     private final BitSet taken = new BitSet();
     private long lastStamp = -1;
 
+    /** Whether the application allowed decoding on the GPU when this video was opened ({@link Player#gpuDecoding}). */
+    private final boolean gpu;
+    /** How many workers this playback has started. */
+    private int workers;
+    /**
+     * Added to the current worker's keys for its decoder's images, so each worker's are its own in the feed: a worker
+     * started after one died names its images from 0 again, and those of the one before are forgotten.
+     */
+    private volatile long imageBase;
+    /** A worker's key for an image is below this. */
+    private static final long IMAGE_KEYS = 1L << 40;
+
     Playback(Feed feed, Motion motion, Runnable changed) {
         this.feed = feed;
         this.motion = motion;
+        this.gpu = Player.gpuDecoding();
         this.changed = changed == null ? () -> { } : changed;
         this.heard = Section.supported() ? Section.create(PlayerOps.RING_SAMPLES + (long) HEARD_FRAMES * 2 * Float.BYTES)
                 : null;
@@ -107,6 +120,12 @@ final class Playback {
                 return;
             }
             worker = w;
+            workers++;
+            imageBase = workers * IMAGE_KEYS;
+            if (workers > 1) {
+                // The images of a worker that died are decoded into by nobody: freed once nothing shows them.
+                feed.forgetImages(imageBase);
+            }
             try {
                 w.channel().tell(PlayerWire.OPEN, open(w, resumeAfter));
             } catch (RuntimeException e) {
@@ -144,8 +163,13 @@ final class Playback {
         }
         long seek = resumeAfter >= 0 ? Math.max(0, positionLocked()) : seekTo;
         seekTo = -1;
+        // The GPU this application draws with, offered to the first worker only, where the application allows it and its
+        // feed takes a decoder's images, with memory lent as well for the CPU to go on in. A worker that died may have
+        // died in the GPU's decoder: the one after it decodes on the CPU.
+        byte[] uuids = gpu && resumeAfter < 0 && workers == 1 && feed.importsImages() && feed.shareable()
+                ? feed.deviceUuids() : null;
         return new PlayerWire.Open(motion, 0, feed.width(), feed.height(), feed.slots(), feed.picture(),
-                feed.onDevice(), feed.shareable(), feed.newest() >= 0, staged ? feed.planes() : null, lent,
+                feed.onDevice(), feed.shareable(), uuids, feed.newest() >= 0, staged ? feed.planes() : null, lent,
                 stagingBytes, handle, sectionBytes, wanted, held, loop, volume, muted, compression, seek,
                 w.toWorker(0L), heardHandle, heardHandle == 0 ? 0 : heard.bytes(), seq, resumeAfter);
     }
@@ -190,11 +214,47 @@ final class Playback {
             if (!feed.shareable()) {
                 throw new IllegalStateException("a feed whose device shares no memory is lent to no worker");
             }
-            if (feed.deviceSlots() == null) {
-                feed.stageLent(planes);
-            } else if (!feed.lent() || !planes.equals(feed.planes())) {
+            if (feed.deviceSlots() != null && !feed.lent()) {
                 throw new IllegalStateException("staged already as " + feed.planes() + ", asked lent as " + planes);
             }
+            // Lent first, or again in another layout: a video whose decoding moved from the GPU to the CPU.
+            feed.stageLent(planes);
+            return null;
+        }));
+        h.on(PlayerWire.STAGE_IMAGES, v -> guarded(x -> {
+            if (!feed.importsImages()) {
+                throw new IllegalStateException("the feed's device imports no decoder's images, and none was offered");
+            }
+            feed.stageImages();
+            return null;
+        }));
+        h.on(PlayerWire.IMPORT_IMAGE, i -> guarded(x -> {
+            if (i.key() < 0 || i.key() >= IMAGE_KEYS) {
+                throw new IllegalArgumentException("an image's key of " + i.key());
+            }
+            // The handles are the worker's: taken out of it here, so one it does not own fails, and the rest of what
+            // it says is checked against this device before anything is made. A refusal is answered, not a fault: the
+            // worker decodes on the CPU instead.
+            try {
+                feed.importImage(imageBase + i.key(), i.image().inProcess(current().process().pid()).take());
+                return null;
+            } catch (IllegalArgumentException | IllegalStateException | dev.supirvast.ffi.NativeException e) {
+                LOG.info("{}: the decoder's image was not imported, so it decodes on the CPU: {}",
+                        motion.stamp().path(), e.getMessage());
+                return e.getMessage() == null ? e.toString() : e.getMessage();
+            }
+        }));
+        h.on(PlayerWire.FORGET_IMAGES, below -> guarded(x -> {
+            feed.forgetImages(imageBase + Math.max(0, Math.min(below, IMAGE_KEYS)));
+            return null;
+        }));
+        h.on(PlayerWire.HAND_OVER_IMAGE, a -> guarded(x -> {
+            if (a.length != 5 || a[3] < 0 || a[3] >= IMAGE_KEYS) {
+                throw new IllegalArgumentException("a hand-over of a decoder's image of " + a.length + " numbers");
+            }
+            int slot = takenSlot(a[0]);
+            feed.handOver(slot, a[1], a[2], imageBase + a[3], a[4]);
+            handed(a[1]);
             return null;
         }));
         h.on(PlayerWire.LEND, bytes -> guarded(x -> {

@@ -4,8 +4,12 @@ import dev.vexelray.codec.image.Glimpses;
 import dev.vexelray.codec.image.Motion;
 import dev.vexelray.codec.image.Playable;
 import dev.vexelray.codec.image.Reasons;
+import dev.vexelray.codec.image.DecoderImage;
+import sibarum.ffmpeg.Ffmpeg;
+import sibarum.ffmpeg.GpuImage;
 import sibarum.ffmpeg.Kept;
 import sibarum.ffmpeg.Video;
+import sibarum.ffmpeg.VideoException;
 import sibarum.ffmpeg.VideoInfo;
 import sibarum.probe.Log;
 
@@ -184,6 +188,9 @@ public final class Footage implements Playable {
         final int chunk;
         final long[] offsets;
         final int[] strides;
+        /** Decoded on the GPU: the key its image was imported under, and the value its decode reaches; else -1. */
+        final long image;
+        final long value;
         final long bytes;
         /** Guarded by the footage's lock. */
         boolean released;
@@ -194,6 +201,8 @@ public final class Footage implements Playable {
             this.chunk = -1;
             this.offsets = null;
             this.strides = null;
+            this.image = -1;
+            this.value = 0;
             long b = 0;
             for (byte[] level : chain) {
                 b += level.length;
@@ -207,7 +216,54 @@ public final class Footage implements Playable {
             this.chunk = chunk;
             this.offsets = offsets;
             this.strides = strides;
+            this.image = -1;
+            this.value = 0;
             this.bytes = bytes;
+        }
+
+        /** A frame decoded on the GPU, kept by reference in the decoder's image imported as {@code image}. */
+        Made(long kept, long image, long value, long bytes) {
+            this.chain = null;
+            this.kept = kept;
+            this.chunk = -1;
+            this.offsets = null;
+            this.strides = null;
+            this.image = image;
+            this.value = value;
+            this.bytes = bytes;
+        }
+    }
+
+    /**
+     * The decoder on the GPU, when the frames are decoded there ({@link #decodeInto}): a second {@link Video} on the same
+     * file, opened through Vulkan Video on the GPU that shows them; null while they are decoded on the CPU, which they
+     * are again for good once it fails. Set under the lock; read by the decoder's thread, which takes it up at its next
+     * frame asked for.
+     */
+    private volatile Video gpu;
+    /** The decoder's: the video it decoded with last, so it notices being given another and seeks it to where it is. */
+    private Video decodedWith;
+    /** The decoder's: the ids of the GPU's images imported so far, and the lowest the GPU still decodes into. */
+    private final java.util.Set<Integer> gpuImported = new java.util.HashSet<>();
+    private int gpuOldest;
+    /** The decoder's: each imported image's memory, which a frame kept in it counts against the budget. */
+    private final Map<Integer, Long> gpuBytes = new java.util.HashMap<>();
+    /** The decoder's: how many frames the GPU has decoded, for {@link #GPU_FAIL}'s {@code after:N}. */
+    private long gpuDecoded;
+
+    /**
+     * Where decoding on the GPU is made to fail, for a test that witnesses the CPU taking over (the system property
+     * {@code vexelray.codec.gpu.fail}, passed on to a worker): {@code open} (the GPU's decoder does not open),
+     * {@code first} (its first frame fails, as a profile it does not take does), {@code import} (the application refuses
+     * an image) or {@code after:N} (an error decoding the frame after the {@code N}th the GPU decoded). Null, as it
+     * always is otherwise.
+     */
+    private static final String GPU_FAIL = System.getProperty("vexelray.codec.gpu.fail");
+
+    /** Thrown on the decoder's thread when the GPU fails it: the CPU takes over from the frame it was at. */
+    private static final class GpuFailed extends RuntimeException {
+        GpuFailed(String why) {
+            super(why, null, false, false);
         }
     }
 
@@ -394,7 +450,10 @@ public final class Footage implements Playable {
                 return null;
             }
             long ref = Kept.ref(m.kept);
-            return ref == 0 ? null : new Lent(ref, m.chunk, m.offsets, m.strides);
+            if (ref == 0) {
+                return null;
+            }
+            return m.image >= 0 ? Lent.inImage(ref, m.image, m.value) : new Lent(ref, m.chunk, m.offsets, m.strides);
         }
     }
 
@@ -425,7 +484,108 @@ public final class Footage implements Playable {
             spare.clear();
             lock.notifyAll();   // what was kept is missing again
         }
+        if (lender.gpu() != null) {
+            // Opening a decoder on the GPU makes a Vulkan device of its own, most of a second: the CPU plays meanwhile,
+            // and the decoder moves to the GPU at its next frame once the GPU has decoded its first.
+            Thread.ofPlatform().daemon().name("footage gpu " + clip.stamp().path().getFileName())
+                    .start(() -> decodeOnGpu(lender, layout));
+        }
         return layout;
+    }
+
+    /**
+     * On a thread of its own, while the CPU plays: decode on the GPU the lender shows the frames on ({@link Lender#gpu}).
+     * The file is opened again there, through Vulkan Video, and its first frame decoded, which is where a stream the
+     * GPU's decoder does not take (a profile, a size) is refused; only then is the lender told to expect images, and the
+     * decoder moves to the GPU at its next frame. Otherwise the frames stay on the CPU, the reason logged once: no decoder
+     * there for the codec, or any failure on the way. {@code cpu} is what the CPU decodes into, already lent, so the CPU
+     * can always take over again should the GPU fail later.
+     */
+    private void decodeOnGpu(Lender lender, PlaneLayout cpu) {
+        byte[] uuids = lender.gpu();
+        Video v = null;
+        PlaneLayout layout;
+        try {
+            if ("open".equals(GPU_FAIL)) {
+                throw new VideoException("made to fail opening (vexelray.codec.gpu.fail=open)");
+            }
+            v = Ffmpeg.openOnGpu(clip.stamp().path(), uuids);
+            if (v.decode() < 0) {
+                throw new VideoException("no frame decoded");
+            }
+            if ("first".equals(GPU_FAIL)) {
+                throw new VideoException("made to fail its first frame (vexelray.codec.gpu.fail=first)");
+            }
+            sibarum.ffmpeg.Planes p = v.planes();
+            PlaneLayout.Format f = p == null ? null : PlaneLayout.Format.named(p.format());
+            if (f != PlaneLayout.Format.NV12 && f != PlaneLayout.Format.P010) {
+                throw new VideoException("its frames are " + (p == null ? "nothing" : p.format())
+                        + " on the GPU, which is neither nv12 nor p010le");
+            }
+            layout = new PlaneLayout(f, cpu.matrix(), cpu.fullRange());
+            lender.stageImages();
+        } catch (RuntimeException | LinkageError e) {
+            // A VideoException, the natives without the GPU's half, a lender that would not stage: all the same here.
+            if (v != null) {
+                v.close();
+            }
+            LOG.info("{} is decoded on the CPU: the GPU's decoder will not: {}", clip.stamp().path(),
+                    e.getMessage() == null ? e.toString() : e.getMessage());
+            return;
+        }
+        synchronized (lock) {
+            if (closed) {
+                v.close();
+                return;
+            }
+            this.gpu = v;
+            form = layout;
+            // The frames kept in lent memory go: made again on the GPU when they are wanted. Those handed over already
+            // hold references of their own, and are shown as they are.
+            for (Made m : kept.values()) {
+                free(m);
+            }
+            kept.clear();
+            keptBytes = 0;
+            lock.notifyAll();   // what was kept is missing again
+        }
+        LOG.info("{} is decoded on the GPU from here, its frames shown where they are decoded, as {}",
+                clip.stamp().path(), layout.format());
+    }
+
+    /**
+     * The decoder's, when the GPU fails it partway ({@code why}): the CPU takes over in lent memory, laid out as its first
+     * frame was ({@link #firstLayout}), from frame {@code at}, which is asked for again. Every frame kept in the GPU's
+     * images goes, and the images with them once nothing shows them. Said once.
+     */
+    private void fallBack(String why, int at) {
+        Video was = gpu;
+        Playable.Lender l = lender;
+        PlaneLayout cpu = firstLayout;
+        LOG.info("{} goes on decoding on the CPU from {}: the GPU's decoder failed: {}", clip.stamp().path(),
+                Videos.clock(startOf(Math.max(0, at)) * 1000), why);
+        dropHeld();
+        synchronized (lock) {
+            gpu = null;
+            form = cpu;
+            for (Made m : kept.values()) {
+                free(m);
+            }
+            kept.clear();
+            keptBytes = 0;
+            lock.notifyAll();
+        }
+        heldAt = -1;
+        held = false;
+        heldLive = false;
+        heldKept = false;
+        l.stage(cpu);
+        l.forgetImages(Long.MAX_VALUE);
+        gpuImported.clear();
+        gpuBytes.clear();
+        if (was != null) {
+            was.close();
+        }
     }
 
     /** The first frame's layout, waited for, when it is one the GPU converts at {@code width x height}; else null. */
@@ -601,6 +761,10 @@ public final class Footage implements Playable {
             }
             try {
                 clip.close();
+                Video onGpu = gpu;
+                if (onGpu != null) {
+                    onGpu.close();   // its images live on in the frames kept from them, until each is released
+                }
             } catch (RuntimeException | LinkageError e) {
                 // Nothing left to give back, and a thread of its own has nobody to throw to.
                 LOG.debug("{} did not close: {}", clip.stamp().path(), e.toString());
@@ -646,7 +810,17 @@ public final class Footage implements Playable {
      * missing, and the decoder seeks back for them, the first frame after a seek being converted.
      */
     private void walkTo(int target) {
-        Video video = clip.video();
+        Video onGpu = gpu;
+        Video video = onGpu != null ? onGpu : clip.video();
+        if (video != decodedWith) {
+            // Given another decoder (the GPU's, or the CPU's back): it is not where the last one was, so it seeks.
+            decodedWith = video;
+            dropHeld();
+            heldAt = -1;
+            held = false;
+            heldLive = false;
+            heldKept = false;
+        }
         try {
             boolean sought = false;
             long soughtAt = 0;
@@ -679,13 +853,20 @@ public final class Footage implements Playable {
                     heldAt = -1;
                     return;
                 }
-                ensureRoom(video);
+                if (video != onGpu) {
+                    ensureRoom(video);
+                }
                 long t0 = System.nanoTime();
                 long pts = video.decode();
                 if (pts < 0) {
                     heldLive = false;
                     atEnd = true;
                     continue;
+                }
+                if (video == onGpu && GPU_FAIL != null && GPU_FAIL.startsWith("after:")
+                        && ++gpuDecoded > Long.parseLong(GPU_FAIL.substring(6))) {
+                    throw new GpuFailed("made to fail after " + GPU_FAIL.substring(6) + " frames on the GPU"
+                            + " (vexelray.codec.gpu.fail)");
                 }
                 noteFirst(video);
                 measure(!held && sought ? soughtAt : t0, !held && sought, target);
@@ -727,6 +908,12 @@ public final class Footage implements Playable {
                 }
             }
         } catch (RuntimeException e) {
+            if (video == onGpu && lender != null) {
+                // The GPU's decoder failed partway (an error mid-stream, an image refused): the CPU goes on from here,
+                // and the player never hears of it. A file damaged here fails the CPU too, and is said then.
+                fallBack(e instanceof GpuFailed ? e.getMessage() : e.toString(), target);
+                return;
+            }
             // A damaged stream (VideoException), or anything else decoding or scaling it threw: the thread goes on.
             // Said as where it broke; FFmpeg's own words, which name the file and its internals, are logged.
             ended(target, target == 0 ? "does not decode" : "damaged at " + Videos.clock(startOf(target) * 1000), e);
@@ -855,6 +1042,11 @@ public final class Footage implements Playable {
         if (heldChain != null || !heldLive) {
             return;
         }
+        if (video == gpu && video != null) {
+            // Decoded on the GPU, into an image the lender shows it from: kept by reference, copied by nobody.
+            heldChain = keepImage(video);
+            return;
+        }
         if (lender != null) {
             // Decoded into lent memory already, where the GPU copies it from: kept by reference, copied by nobody.
             heldChain = keepLent(video);
@@ -884,6 +1076,45 @@ public final class Footage implements Playable {
             OpaqueMips.fill(chain, width, height);
         }
         heldChain = new Made(chain);
+    }
+
+    /**
+     * The frame the GPU's decoder holds, by reference in its image, the image imported by the lender the first time it
+     * is met: under its id, which the decoder never reuses. Images of a pool the decoder has given up are forgotten.
+     * Throws {@link GpuFailed} when the lender refuses an image, and the CPU takes over.
+     */
+    private Made keepImage(Video video) {
+        long k = video.keep();
+        if (k == 0) {
+            throw new GpuFailed("a frame on the GPU was not kept: " + Video.lastError());
+        }
+        int id = Kept.gpuImage(k);
+        int oldest = video.gpuOldest();
+        if (oldest > gpuOldest) {
+            gpuOldest = oldest;
+            lender.forgetImages(oldest);
+            gpuImported.removeIf(i -> i < oldest);
+            gpuBytes.keySet().removeIf(i -> i < oldest);
+        }
+        if (!gpuImported.contains(id)) {
+            String refused;
+            if ("import".equals(GPU_FAIL)) {
+                refused = "made to be refused (vexelray.codec.gpu.fail=import)";
+            } else {
+                GpuImage g = video.describe(k);
+                refused = lender.importImage(id, new DecoderImage(ProcessHandle.current().pid(), g.format(), g.width(),
+                        g.height(), g.flags(), g.usage(), g.tiling(), g.families(), g.memoryBytes(), g.memoryType(),
+                        g.dedicated(), g.memoryHandle(), g.semaphoreHandle(), g.codecOperation(), g.chroma(),
+                        g.lumaDepth(), g.chromaDepth(), g.usageHints(), g.codecProfile(), g.codecDetail(), form));
+                gpuBytes.put(id, g.memoryBytes());
+            }
+            if (refused != null) {
+                Kept.release(k);
+                throw new GpuFailed("its image was refused where it is shown: " + refused);
+            }
+            gpuImported.add(id);
+        }
+        return new Made(k, id, Kept.gpuValue(k), gpuBytes.getOrDefault(id, 1L));
     }
 
     /**
@@ -967,7 +1198,8 @@ public final class Footage implements Playable {
     /** Whether {@code made} is in the form the frames are kept in now: lent, the planes packed, or RGBA levels. */
     private boolean inForm(Made made) {
         if (lender != null) {
-            return made.kept != 0;
+            // On the GPU, in its images; else in lent memory: a frame of the other kept meanwhile is made again.
+            return made.kept != 0 && (made.image >= 0) == (gpu != null);
         }
         byte[][] chain = made.chain;
         if (chain == null) {

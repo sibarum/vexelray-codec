@@ -1,5 +1,6 @@
 package dev.vexelray.codec.image.gui;
 
+import dev.vexelray.codec.image.DecoderImage;
 import dev.vexelray.codec.image.Motion;
 import dev.vexelray.codec.image.PictureWire;
 import dev.vexelray.codec.process.Codec;
@@ -30,7 +31,7 @@ final class PlayerWire {
      * again finds it staged), the transport as it stands, the clocks' offset, the ring its sound's meter is put in, and, for a worker started again after one died, the last stamp that one handed over (-1 otherwise).
      */
     record Open(Motion motion, int side, int width, int height, int slots, boolean picture, boolean onDevice,
-                boolean lendable, boolean hasFirst, PlaneLayout staged, boolean lent, long stagingBytes,
+                boolean lendable, byte[] gpu, boolean hasFirst, PlaneLayout staged, boolean lent, long stagingBytes,
                 long stagingHandle, long stagingSectionBytes, boolean wanted, boolean held, boolean loop, float volume,
                 boolean muted, float compression, long seekTo, long offset, long heardHandle, long heardBytes,
                 long seq, long resumeAfter) {
@@ -84,6 +85,7 @@ final class PlayerWire {
             out.bool(o.picture());
             out.bool(o.onDevice());
             out.bool(o.lendable());
+            out.bytes(o.gpu() == null ? new byte[0] : o.gpu());
             out.bool(o.hasFirst());
             Codec.nullable(PLANES).write(out, o.staged());
             out.bool(o.lent());
@@ -107,11 +109,17 @@ final class PlayerWire {
         @Override
         public Open read(In in) throws IOException {
             return new Open(PictureWire.MOTION.read(in), in.i32(), in.i32(), in.i32(), in.i32(), in.bool(), in.bool(),
-                    in.bool(), in.bool(), Codec.nullable(PLANES).read(in), in.bool(), in.i64(), in.i64(), in.i64(),
+                    in.bool(), gpu(in.bytes()), in.bool(), Codec.nullable(PLANES).read(in), in.bool(), in.i64(),
+                    in.i64(), in.i64(),
                     in.bool(), in.bool(), in.bool(), in.f32(), in.bool(), in.f32(), in.i64(), in.i64(), in.i64(),
                     in.i64(), in.i64(), in.i64());
         }
     });
+
+    /** The GPU's UUIDs as read: none sent is null, and anything but 32 bytes is no GPU named. */
+    private static byte[] gpu(byte[] uuids) {
+        return uuids.length == 32 ? uuids : null;
+    }
 
     static final Note<Command> COMMAND = Note.of("player.command", new Codec<>() {
         @Override
@@ -190,6 +198,63 @@ final class PlayerWire {
             return new Copied(in.i32(), in.i64(), levels.read(in));
         }
     });
+
+    // ------------------------------------------------------------------ the worker to the application: decoding on the GPU
+
+    /** The frames come as images on the GPU the application named ({@code Open.gpu}): the feed is staged for them. */
+    static final Op<Void, Void> STAGE_IMAGES = Op.of("feed.stageImages", Codec.VOID, Codec.VOID);
+
+    /**
+     * An image of the decoder's to import, under the worker's key for it: answered with null once imported, or why the
+     * application's device refused it, after which the worker decodes on the CPU. Its handles are the worker's, which the
+     * application takes out of the worker itself.
+     */
+    record Import(long key, DecoderImage image) {
+    }
+
+    static final Op<Import, String> IMPORT_IMAGE = Op.of("feed.importImage", new Codec<>() {
+        @Override
+        public void write(Out out, Import i) throws IOException {
+            DecoderImage d = i.image();
+            out.i64(i.key());
+            out.i32(d.format());
+            out.i32(d.width());
+            out.i32(d.height());
+            out.i32(d.flags());
+            out.i32(d.usage());
+            out.i32(d.tiling());
+            out.ints(d.families());
+            out.i64(d.memoryBytes());
+            out.i32(d.memoryType());
+            out.bool(d.dedicated());
+            out.i64(d.memoryHandle());
+            out.i64(d.semaphoreHandle());
+            out.i32(d.codecOperation());
+            out.i32(d.chroma());
+            out.i32(d.lumaDepth());
+            out.i32(d.chromaDepth());
+            out.i32(d.usageHints());
+            out.i32(d.codecProfile());
+            out.i32(d.codecDetail());
+            PLANES.write(out, d.planes());
+        }
+
+        /** The pid is not sent: an image's handles are always the worker's, whose pid the application knows. */
+        @Override
+        public Import read(In in) throws IOException {
+            long key = in.i64();
+            DecoderImage d = new DecoderImage(-1L, in.i32(), in.i32(), in.i32(), in.i32(), in.i32(), in.i32(),
+                    in.ints(), in.i64(), in.i32(), in.bool(), in.i64(), in.i64(), in.i32(), in.i32(), in.i32(),
+                    in.i32(), in.i32(), in.i32(), in.i32(), PLANES.read(in));
+            return new Import(key, d);
+        }
+    }, Codec.nullable(Codec.STRING));
+
+    /** No frame comes again in an image keyed below this. */
+    static final Note<Long> FORGET_IMAGES = Note.of("feed.forgetImages", Codec.LONG);
+
+    /** {@code {slot, stamp, token, image key, value}}: a slot handed over whose frame is in a decoder's image. */
+    static final Note<long[]> HAND_OVER_IMAGE = Note.of("feed.handOverImage", Codec.LONGS);
 
     static final Note<Integer> DROP = Note.of("feed.drop", Codec.INT);
     /** {@code {monoNanos on the application's clock, stamp, running 1 or 0}}. */

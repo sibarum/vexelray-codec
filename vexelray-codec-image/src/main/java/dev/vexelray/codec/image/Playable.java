@@ -103,15 +103,51 @@ public interface Playable extends AutoCloseable {
 
     /**
      * Memory lent to a source to decode into by whoever shows its frames: a device feed's chunks of host-visible
-     * memory, which its GPU copies each frame from where it was decoded. Every method may be called from any thread.
+     * memory, which its GPU copies each frame from where it was decoded. Or, where that device's GPU can decode the
+     * source itself ({@link #gpu}), the decoder's own images on it, imported and sampled where they are. Every method
+     * may be called from any thread.
      */
     interface Lender {
 
         /**
          * The frames will come in {@code planes}: said by {@link #decodeInto}, on the asker's thread, before anything is
-         * lent, so the memory is made for them. Once.
+         * lent, so the memory is made for them. Said again if they come in another layout from then on (a video whose
+         * decoding moved from the GPU to the CPU); frames lent before are shown as they were laid out.
          */
         void stage(dev.vexelray.vulkan.present.PlaneLayout planes);
+
+        /**
+         * The GPU the frames may be decoded on instead, where they are shown: its Vulkan device and driver UUIDs, 32
+         * bytes. Null, the default, when they may not be: the lender's device cannot import a decoder's images, or the
+         * application asked for decoding on the CPU only.
+         */
+        default byte[] gpu() {
+            return null;
+        }
+
+        /**
+         * The frames will come as images on the {@link #gpu} too, or instead: said once, before the first image is
+         * imported. Lent memory may be staged as well, before or after.
+         */
+        default void stageImages() {
+            throw new UnsupportedOperationException("this lender takes no decoder's images");
+        }
+
+        /**
+         * Import {@code image} under {@code key}, the source's name for it, which frames are then lent in
+         * ({@link Lent#image}): null once done, or why it was refused (the device found it does not fit), in which case
+         * no frame may be lent in it, and the source decodes on the CPU instead. Once per key.
+         */
+        default String importImage(long key, DecoderImage image) {
+            return "this lender takes no decoder's images";
+        }
+
+        /**
+         * No frame will be lent again in an image imported under a key below {@code below}: each is the lender's to
+         * free once nothing of its own reads it.
+         */
+        default void forgetImages(long below) {
+        }
 
         /** A new chunk of {@code bytes}, mapped: its index, or -1 when no more can be lent. */
         int lend(long bytes);
@@ -127,10 +163,27 @@ public interface Playable extends AutoCloseable {
     }
 
     /**
-     * A frame in lent memory: {@code token}, a reference to it ({@link #release}), and where it is, chunk
-     * {@code chunk} with plane {@code p} starting {@code offsets[p]} bytes in and its rows {@code strides[p]} apart.
+     * A frame lent: {@code token}, a reference to it ({@link #release}), and where it is. In lent memory, chunk
+     * {@code chunk} with plane {@code p} starting {@code offsets[p]} bytes in and its rows {@code strides[p]} apart, and
+     * {@code image} -1. In a decoder's image on the GPU, the key it was imported under ({@link Lender#importImage}) as
+     * {@code image}, decoded once its semaphore reaches {@code value}, and {@code chunk} -1.
      */
-    record Lent(long token, int chunk, long[] offsets, int[] strides) {
+    record Lent(long token, int chunk, long[] offsets, int[] strides, long image, long value) {
+
+        /** A frame in lent memory. */
+        public Lent(long token, int chunk, long[] offsets, int[] strides) {
+            this(token, chunk, offsets, strides, -1L, 0L);
+        }
+
+        /** A frame in a decoder's image on the GPU, imported as {@code image}, decoded at {@code value}. */
+        public static Lent inImage(long token, long image, long value) {
+            return new Lent(token, -1, null, null, image, value);
+        }
+
+        /** Whether the frame is in a decoder's image rather than lent memory. */
+        public boolean onGpu() {
+            return image >= 0;
+        }
     }
 
     /**

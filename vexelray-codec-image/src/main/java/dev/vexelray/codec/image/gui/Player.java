@@ -52,6 +52,28 @@ public final class Player implements AutoCloseable {
 
     private static final long MS = 1_000_000L;
 
+    /** Whether a video played from now on may be decoded by the GPU ({@link #gpuDecoding(boolean)}). */
+    private static volatile boolean gpuDecoding = true;
+
+    /**
+     * Whether a video {@linkplain #play played} from now on may be decoded by the GPU it is shown on, through Vulkan
+     * Video, where that GPU decodes its codec (H.264, HEVC, AV1, VP9) and can hand its frames over where they are:
+     * true, the default. False is "decode on the CPU only": every video opened after it is decoded on the CPU, as any
+     * is that the GPU cannot take. A video playing already goes on as it began; the next opened follows the choice. An
+     * application's preference, so it may change at any time, from any thread.
+     *
+     * <p>Either way the frames are the same to whoever shows them, and a video the GPU cannot decode, or stops decoding
+     * partway, goes on on the CPU from the frame it was at, with the reason in the log once and no failure said.
+     */
+    public static void gpuDecoding(boolean allowed) {
+        gpuDecoding = allowed;
+    }
+
+    /** Whether a video played from now on may be decoded by the GPU: {@link #gpuDecoding(boolean)}'s last word. */
+    public static boolean gpuDecoding() {
+        return gpuDecoding;
+    }
+
     private final Feed feed;
     private final Motion motion;
     /** The engine, in this process: a test's player. Null for one that plays in a worker. */

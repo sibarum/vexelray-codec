@@ -14,7 +14,11 @@ Not a module of `vexelray-codec`: installing the library never builds an applica
 
 ```
 mvn compile exec:exec "-Dapp.args=C:/clips/holiday.mp4"
+mvn compile exec:exec "-Dapp.args=C:/clips/holiday.mp4 --cpu-only"
 ```
+
+An H.264, HEVC, AV1 or VP9 file is decoded by the GPU where it can (the log says when it takes over, or why not);
+`--cpu-only` decodes every video on the CPU, as `Player.gpuDecoding(false)` does for any application.
 
 | Key | Does |
 | --- | --- |
