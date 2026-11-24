@@ -216,11 +216,18 @@ system property.
   `--cpu-only` (the demo's flag for `Player.gpuDecoding(false)`). The worker's log says the GPU took over 4 s in. Java
   samples on a frame-copy path: none in either worker; in the application only ottermate's own screenshots
   (`GuiWindow.capture`, a readback the script asked for), in both runs. The HEVC and AV1 clips play in the demo on the
-  GPU as well (the log, and a screenshot of the AV1 frame at 5.1 s). The demo showed only 6 to 9 frames a second in
-  every one of these runs, decoding on the GPU or the CPU alike, and so did the same demo built from the commits before
-  this work (git worktrees of vexelray, vexelray-gui and vexelray-codec, run on the same clips), where on 2026-11-21 it
-  showed 19 to 30: the window's loop draws about 3 frames in 10 iterations (ottermate's `meter`), which is not the
-  decoder's doing and is not from this work. Not looked into further here.
+  GPU as well (the log, and a screenshot of the AV1 frame at 5.1 s).
+- **The demo's rate.** During those runs (2026-11-23, 19:36 to 19:40) the demo showed only 6 to 9 frames a second,
+  decoding on the GPU or the CPU alike, and so did the demo built from the commits before this work; the window's loop
+  drew about 3 frames in 10 iterations (ottermate's `meter`). That does not reproduce. Measured again on 2026-11-24,
+  background runs driven by ottermate, the demo built from develop with this work: `long-h264.mp4` (1080p) shows 30.0
+  fps at 0:06 and 29.9 to 30.0 at 0:14, on the GPU and with `--cpu-only` alike, 242 to 261 frames drawn in 5 s with a
+  median gap of 17.0 to 17.2 ms; the same with JFR (`settings=profile`) in the application and the workers, 30.0 fps
+  and 252 drawn in 5 s; `clip1080p30.webm` (AV1), 30.0 fps at 0:10 and 0:22, 510 drawn in 10 s; Rasterware on the AV1
+  clip, decoding on the GPU, 585 drawn in 10 s. So the low rate was not the code before or after this work, not JFR,
+  and not a focus or idle throttle. The likeliest reading, not proven, is contention at the time: the native worker's
+  suites and its build ran on this machine at 19:35 and 19:48, and another session's builds and checks ran that evening
+  too. A rate measured while other builds run is not evidence either way.
 
 ## Witnesses
 
