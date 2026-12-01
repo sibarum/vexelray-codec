@@ -4,3 +4,4 @@ target-linux/
 *.iml
 .vscode/
 .claude/
+.ottermate/

@@ -517,6 +517,7 @@ final class Playing implements AutoCloseable {
         try {
             m.mips(!feed.onDevice());
             release = m::release;
+            boolean stagedBefore = feed.staged();
             if (feed.lent()) {
                 // Lent already, by a worker before this one that died: decoded into it again, as that one was.
                 if (m.decodeInto(feed.width(), feed.height(), feed.lender()) == null) {
@@ -525,6 +526,11 @@ final class Playing implements AutoCloseable {
             } else if (feed.onDevice() && !feed.staged() && (!feed.lendable()
                     || m.decodeInto(feed.width(), feed.height(), feed.lender()) == null)) {
                 // Lent only where the feed can be: in the worker, a feed on a device that shares its memory with it.
+                feed.stage(m.planes(feed.width(), feed.height()));
+            } else if (feed.onDevice() && stagedBefore) {
+                // Staged already, not lent, by a worker before this one that died: this decoder is asked for its planes
+                // too, or it makes RGBA, the wrong size for the staging, and once() drops every frame, the video stalled
+                // with nothing said. Staged again with them, which the feed refuses if they are not the ones it has.
                 feed.stage(m.planes(feed.width(), feed.height()));
             }
         } catch (RuntimeException | LinkageError | OutOfMemoryError e) {

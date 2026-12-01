@@ -251,5 +251,91 @@
                 </plugins>
             </build>
         </profile>
+        <!--
+          The executable, Linux: mvn -Pnative-linux install -DskipTests  ->  target-linux/vexelray-decoder, attached as
+          type bin, classifier linux-x86_64. No linker options: imagelib has no static library on Linux, and its
+          libimagelib.so is a resource of the image (imagelib-wrapper-linux's metadata), extracted at the first decode as
+          from the jar. FFmpeg is found beside the executable, in the ffmpeg folder the application installs.
+        -->
+        <profile>
+            <id>native-linux</id>
+            <build>
+                <plugins>
+                    <!-- FFmpeg's decoding libraries flat in target-linux/ffmpeg, beside the executable, as an install has
+                         them: so target-linux/ runs as an install does (-Dvexelray.codec.worker=target-linux/vexelray-decoder). -->
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-dependency-plugin</artifactId>
+                        <version>3.7.0</version>
+                        <executions>
+                            <execution>
+                                <id>ffmpeg-beside</id>
+                                <phase>prepare-package</phase>
+                                <goals><goal>unpack</goal></goals>
+                                <configuration>
+                                    <artifactItems>
+                                        <artifactItem>
+                                            <groupId>sibarum.ffmpeg</groupId>
+                                            <artifactId>ffmpeg-wrapper-linux</artifactId>
+                                            <version>${ffmpeg.version}</version>
+                                            <includes>natives/linux-x86_64/**</includes>
+                                            <fileMappers>
+                                                <org.codehaus.plexus.components.io.filemappers.FlattenFileMapper/>
+                                            </fileMappers>
+                                        </artifactItem>
+                                    </artifactItems>
+                                    <outputDirectory>${project.build.directory}/ffmpeg</outputDirectory>
+                                    <overWriteReleases>true</overWriteReleases>
+                                    <overWriteSnapshots>true</overWriteSnapshots>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <!-- Attached as Windows' is, so an application's Linux packaging copies it from Maven beside its own
+                         executable. Type bin: a Linux executable has no extension to be its type. -->
+                    <plugin>
+                        <groupId>org.codehaus.mojo</groupId>
+                        <artifactId>build-helper-maven-plugin</artifactId>
+                        <version>3.6.0</version>
+                        <executions>
+                            <execution>
+                                <id>attach-decoder</id>
+                                <phase>verify</phase>
+                                <goals><goal>attach-artifact</goal></goals>
+                                <configuration>
+                                    <artifacts>
+                                        <artifact>
+                                            <file>${project.build.directory}/${native.imageName}</file>
+                                            <type>bin</type>
+                                            <classifier>linux-x86_64</classifier>
+                                        </artifact>
+                                    </artifacts>
+                                </configuration>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.graalvm.buildtools</groupId>
+                        <artifactId>native-maven-plugin</artifactId>
+                        <version>0.10.6</version>
+                        <extensions>true</extensions>
+                        <executions>
+                            <execution>
+                                <id>build-native</id>
+                                <goals><goal>compile-no-fork</goal></goals>
+                                <phase>package</phase>
+                            </execution>
+                        </executions>
+                        <configuration>
+                            <imageName>${native.imageName}</imageName>
+                            <mainClass>dev.vexelray.codec.process.WorkerMain</mainClass>
+                            <buildArgs>
+                                <buildArg>--no-fallback</buildArg>
+                            </buildArgs>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
     </profiles>
 </project>

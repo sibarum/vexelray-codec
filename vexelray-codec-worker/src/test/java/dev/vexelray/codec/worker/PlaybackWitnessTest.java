@@ -23,6 +23,7 @@ import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -31,9 +32,11 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 /**
  * A video played the way an application plays it ({@link Player#play}), on a real device that imports host memory, so
  * in a decoder worker of its own (Rasterware's FN-47): the worker decodes straight into the feed's lent chunks, which
- * are sections it maps, and the GPU lands each slot from the pages the decoder wrote, the picture the video's. And the
- * worker's death: killed from outside as a crash would end it, another plays on; killed again at once, the video stops
- * and says why. Skipped where there is no device that imports host memory.
+ * are sections it maps, and the GPU lands each slot from the pages the decoder wrote, the picture the video's. Where a
+ * section cannot be handed to another process (Linux, as yet), nothing is lent and each frame crosses with its
+ * hand-over, the same video played all the same. And the worker's death: killed from outside as a crash would end it,
+ * another plays on; killed again at once, the video stops and says why. Skipped where there is no device that imports
+ * host memory.
  */
 class PlaybackWitnessTest {
 
@@ -89,8 +92,15 @@ class PlaybackWitnessTest {
         int slot = feed.select();
         if (slot >= 0 && feed.landNow(slot)) {
             FeedSlots slots = feed.deviceSlots();
-            FeedSlots.oneShot(rig.device, cmd -> slots.land(cmd, slot, feed.lentChunk(slot), feed.lentOffsets(slot),
-                    feed.lentStrides(slot)));
+            // From the lent chunk where the decoder wrote it, else from the slot's own staging (a frame that crossed
+            // with its hand-over), as DeviceImages lands them.
+            FeedSlots.oneShot(rig.device, cmd -> {
+                if (slots.lent()) {
+                    slots.land(cmd, slot, feed.lentChunk(slot), feed.lentOffsets(slot), feed.lentStrides(slot));
+                } else {
+                    slots.land(cmd, slot);
+                }
+            });
         }
         rig.retirement.top();
     }
@@ -119,8 +129,13 @@ class PlaybackWitnessTest {
             Player p = Player.play(feed, v.motion());
             until(rig, feed, p, () -> p.frame() >= 20, "twenty frames in");
             assertNull(p.failure());
-            assertTrue(feed.lent(), "decoded into memory the feed lends");
-            assertTrue(feed.shared(), "which is sections the worker maps");
+            if (dev.vexelray.os.Section.handedOn()) {
+                assertTrue(feed.lent(), "decoded into memory the feed lends");
+                assertTrue(feed.shared(), "which is sections the worker maps");
+            } else {
+                // Where a section cannot be handed on, each frame crosses with its hand-over instead (Playback.lends).
+                assertFalse(feed.lent(), "nothing lent to a worker that could not map it");
+            }
             Set<Long> now = workers();
             now.removeAll(before);
             assertTrue(now.size() >= 1, "it plays in a process of its own");

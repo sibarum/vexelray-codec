@@ -11,6 +11,7 @@ import java.util.function.Consumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 /**
  * A video with sound through the real producer: a {@link Player} on the real {@code Footage} and its sound, played to
@@ -41,6 +42,9 @@ class SoundPlayerTest {
      */
     @Test
     void theCompressionReachesTheVideosSound() throws Exception {
+        // What was heard comes back from the worker in a section it is handed; where none can be (Linux, as yet),
+        // Playback gives it no ring and heard reads nothing
+        assumeTrue(dev.vexelray.os.Section.handedOn(), "sections are not handed to another process here, so nothing is heard back");
         double plain = loudnessAt(p -> { }, false);
         double before = loudnessAt(p -> p.compression(1f), false);
         double midPlay = loudnessAt(p -> { }, true);

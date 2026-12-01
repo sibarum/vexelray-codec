@@ -143,6 +143,20 @@ final class Playback {
         w.onGone(how -> died(w, how));
     }
 
+    /**
+     * Whether the feed lends its memory to the worker: a feed made on a device that imports host memory, where a section
+     * can be handed to another process. Where one cannot (Linux, as yet), the worker is told the feed is not shareable,
+     * and each frame crosses with its hand-over (HAND_OVER_COPY), as for a device that imports no host memory.
+     */
+    private boolean lends() {
+        return feed.shareable() && Section.handedOn();
+    }
+
+    /** Whether the feed's staging is handed to the worker to write in, rather than each frame copied into it here. */
+    private boolean sharesStaging() {
+        return feed.shared() && Section.handedOn();
+    }
+
     /** What the worker is told to open: the feed's shape and staging as they are now, and the transport. */
     private PlayerWire.Open open(Worker w, long resumeAfter) {
         boolean staged = feed.deviceSlots() != null;
@@ -150,26 +164,22 @@ final class Playback {
         long stagingBytes = staged && !lent ? feed.stagingBytes() : 0;
         long handle = 0;
         long sectionBytes = 0;
-        if (staged && !lent && feed.shared()) {
+        if (staged && !lent && sharesStaging()) {
             Section s = feed.stagingSection();
             handle = s.shareWith(w.process());
             sectionBytes = s.bytes();
         }
-        long heardHandle = 0;
-        try {
-            heardHandle = heard == null ? 0 : heard.shareWith(w.process());
-        } catch (UnsupportedOperationException e) {
-            // no ring where sections are not handed on: heard reads nothing
-        }
+        // No ring where sections are not handed on: heard reads nothing there.
+        long heardHandle = heard == null || !Section.handedOn() ? 0 : heard.shareWith(w.process());
         long seek = resumeAfter >= 0 ? Math.max(0, positionLocked()) : seekTo;
         seekTo = -1;
         // The GPU this application draws with, offered to the first worker only, where the application allows it and its
         // feed takes a decoder's images, with memory lent as well for the CPU to go on in. A worker that died may have
         // died in the GPU's decoder: the one after it decodes on the CPU.
-        byte[] uuids = gpu && resumeAfter < 0 && workers == 1 && feed.importsImages() && feed.shareable()
+        byte[] uuids = gpu && resumeAfter < 0 && workers == 1 && feed.importsImages() && lends()
                 ? feed.deviceUuids() : null;
         return new PlayerWire.Open(motion, 0, feed.width(), feed.height(), feed.slots(), feed.picture(),
-                feed.onDevice(), feed.shareable(), uuids, feed.newest() >= 0, staged ? feed.planes() : null, lent,
+                feed.onDevice(), lends(), uuids, feed.newest() >= 0, staged ? feed.planes() : null, lent,
                 stagingBytes, handle, sectionBytes, wanted, held, loop, volume, muted, compression, seek,
                 w.toWorker(0L), heardHandle, heardHandle == 0 ? 0 : heard.bytes(), seq, resumeAfter);
     }
@@ -203,7 +213,7 @@ final class Playback {
             }
             long handle = 0;
             long bytes = 0;
-            if (feed.shared()) {
+            if (sharesStaging()) {
                 Section s = feed.stagingSection();
                 handle = s.shareWith(current().process());
                 bytes = s.bytes();
@@ -211,8 +221,8 @@ final class Playback {
             return new long[] {feed.stagingBytes(), handle, bytes};
         }));
         h.on(PlayerWire.STAGE_LENT, planes -> guarded(x -> {
-            if (!feed.shareable()) {
-                throw new IllegalStateException("a feed whose device shares no memory is lent to no worker");
+            if (!lends()) {
+                throw new IllegalStateException("a feed whose memory cannot be handed on is lent to no worker");
             }
             if (feed.deviceSlots() != null && !feed.lent()) {
                 throw new IllegalStateException("staged already as " + feed.planes() + ", asked lent as " + planes);

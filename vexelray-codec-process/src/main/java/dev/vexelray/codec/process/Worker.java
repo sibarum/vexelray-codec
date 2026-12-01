@@ -51,6 +51,9 @@ public final class Worker implements AutoCloseable {
      * {@code handlers}, and shake hands with it. {@link WorkerUnavailable} if it cannot be started or does not answer.
      */
     public static Worker start(String purpose, Handlers handlers) {
+        // Ready for the sections it will share with this process (Linux receives them on a socket) before it is told
+        // this process's id, in the handshake.
+        dev.vexelray.os.Section.ready();
         List<String> command = WorkerCommand.resolve();
         Process p;
         try {

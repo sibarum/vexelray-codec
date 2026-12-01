@@ -23,6 +23,9 @@ public final class WorkerMain {
     public static void main(String[] args) {
         OutputStream wire = new FileOutputStream(FileDescriptor.out);
         System.setOut(System.err);   // the channel's alone from here: a stray print would be read as a frame
+        // Ready for the sections the application shares (Linux receives them on a socket) before the handshake tells
+        // it this process's id: its first message after may hand one over.
+        dev.vexelray.os.Section.ready();
         Handlers handlers = new Handlers();
         handlers.on(Worker.HELLO, hello -> new long[] {Worker.PROTOCOL, ProcessHandle.current().pid(), System.nanoTime()});
         java.util.List<WorkerOps> all = new java.util.ArrayList<>();

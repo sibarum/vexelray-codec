@@ -42,7 +42,8 @@ copy.
   (`PictureWire`, `VideoOps`, `SoundOps`): no reflection, since both ends may be native images. Lengths read are checked
   against what is left. Bytes of 256 KiB or more (a picture's sheet) go through a `Section` (vexelray-os-api, shared
   memory) handed to the reader by `DuplicateHandle`, so tens of megabytes are not pushed through the pipe a few
-  kilobytes at a time; on Linux, where a section cannot be handed on yet, they cross the pipe.
+  kilobytes at a time. On Linux the descriptor goes over a Unix socket instead (`SCM_RIGHTS`; vexelray-os-linux's
+  `LinuxSharedMemory`), which each side readies (`Section.ready`) before the handshake.
 - **What a worker does** is whatever the codec modules on its class path register (`WorkerOps`, by `ServiceLoader`):
   `PictureOps`, `VideoOps`, `SoundOps`. The worker's main (`WorkerMain`) names none of them.
 - **`OneOffs`**: one worker shared by every one-off decode, started at the first and again after each death. FN-47, 8:
@@ -118,6 +119,12 @@ copy.
 - **An application ships it beside its executable**, `installer.json` naming it as one more native binary
   (`{ "name": "vexelray-decoder", "source": ".../vexelray-decoder.exe" }`); vexelray-installer needs no change for it.
   Rasterware's own packaging change is its owner's (FN-47); what it needs is written down for them.
+- **Linux, 2026-11-26**: `vexelray-codec-worker -Pnative-linux install` builds `target-linux/vexelray-decoder` and
+  attaches it as type `bin`, classifier `linux-x86_64`; `vexelray-dist/build.sh` builds it after the codec, as
+  `build.cmd` does the exe. No linker options: imagelib has no static library on Linux, and its `libimagelib.so` is a
+  resource of the image, extracted at the first decode as from the jar. Rasterware's `native-linux` profile copies it
+  beside `pix` (and sets its executable bit, which a copy from Maven loses); its `installer.json` ships it.
+
 ## Decided in the building: the worker
 
 - **The worker's code is the codec's, so its executable is built here**, in `vexelray-codec-worker`, not in
@@ -130,6 +137,23 @@ copy.
   run need no executable. It starts and shakes hands in about 130 ms (the native image: 17 ms, median of 15), and
   extracts the natives again; an application ships the native image. Its crash reports go to the temporary folder, with no core dump.
 - **A worker never outlives its application**: it ends when its standard input does.
+- **Only what can be handed on is shared** (2026-11-26, the first Linux run): `Playback` lends a feed, shares its
+  staging and the heard ring only where `Section.handedOn()`; elsewhere the worker is told the feed is not shareable,
+  and frames cross by copy, as for a device that imports no host memory. Before, it asked `Feed.shareable()` alone,
+  which says what the device imports and not what the OS can hand on, and on Linux every video failed at the lend.
+- **Linux hands sections on with `SCM_RIGHTS`** (2026-11-26), chosen over opening `/proc/<pid>/fd/<n>` and over
+  `pidfd_getfd`: both need the sharer to keep its descriptor until the other has it, which `share`'s contract (from
+  Windows' `DuplicateHandle`) does not ask, and `Out.blob` closes its own at once; and a number reused in between would
+  map the wrong file. `share` sends the descriptor to the other process's socket (`vexelray-section-<pid>`, abstract
+  namespace) with a random token and returns the token; `Section.adopt` receives the descriptor that token names
+  (`SharedMemory.receive`). Each process listens from `Section.ready`, which `Worker.start` and `WorkerMain` call
+  before the handshake, and takes descriptors only from its own user. Sections are sealed against shrinking and
+  growing, and only a sealed section is mapped, as far as it is long: unsealed, a worker could shrink one and the
+  application would die of SIGBUS at its next read, which the worker is there to prevent (tried on Linux 7.0).
+- **A worker started after a death stages the decoder again** (found by that run): a feed staged but not lent, by the
+  worker that died, left the next one's decoder making RGBA, the wrong size for the staging, and every frame was
+  dropped with nothing said. `Playing.open` now asks the decoder for its planes and stages them again, which the feed
+  refuses if they differ. Only a copied feed reaches this; the lent one already decoded into it again.
 
 ## Decoding on the GPU
 
@@ -280,16 +304,14 @@ system property.
 - **A video's feed in a window on a device that imports no host memory** (MoltenVK, if it does not) is written
   across the pipe (`HAND_OVER_COPY`): one copy per frame there. Not seen; this laptop's device imports it.
 - **A request that hangs** (a decoder in an endless loop) is waited on for ever: there is no timeout.
-- **Linux**: the worker runs (pipes and a JVM), but sections are not handed to it, so large bytes cross the pipe and a
-  feed cannot be lent to it (vexelray-os-api `Section`). Not run there. Its native executable is not built there
-  (the `native` profile links with MSVC and imagelib's `.lib`); a Linux profile would link `libimagelib.a` as
-  Rasterware's Linux image does. **macOS**: no sections; not run.
+- **macOS**: no sections; not run. (Linux hands sections on since 2026-11-26: see the worker's decisions.)
 - **Decoding on the GPU, not seen**:
   - **Linux**: written, not run. FFmpeg's Vulkan build for Linux (`build-in-container.sh`) was never run, the shim's
     opaque-fd export is compiled only there, and the application takes a worker's descriptors with `pidfd_getfd`
     (vexelray-os-linux, Linux 5.6 and the default ptrace scope), which has not run. And the GPU path needs the feed lent
-    to the worker as well, for the CPU to take over in, which on Linux waits on sections being handed on (above): until
-    then the GPU path cannot run there, whatever the GPU.
+    to the worker as well, for the CPU to take over in, which Linux can since 2026-11-26 (sections handed on). The GPU's
+    own descriptors still cross by `pidfd_getfd`, which a Yama ptrace scope of 2 or 3 refuses; they could go over the
+    sections' socket instead.
   - **Other GPUs**: only this laptop's NVIDIA RTX 5070 Ti. A GPU without unified image layouts for video, or a device
     with no video queue (llvmpipe, lavapipe), is refused at the open by the shim's own checks, which the witnesses
     exercise only by the made-to-fail open; none was run.
