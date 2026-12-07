@@ -10,7 +10,7 @@ import dev.vexelray.codec.video.Videos;
 import dev.vexelray.codec.video.gui.VideoView;
 import dev.vexelray.framework.api.Subscribe;
 import dev.vexelray.framework.api.View;
-import dev.vexelray.framework.core.Timer;
+import dev.vexelray.runtime.core.Timer;
 import dev.vexelray.framework.core.WindowOpened;
 import dev.vexelray.gui.core.Gui;
 import dev.vexelray.gui.core.Node;
